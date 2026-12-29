@@ -93,7 +93,10 @@ def build_report(apps, startup, conns, prot, expo, changes, agent=None):
     for a in bad + unsure:
         out.append("### %s %s (%s)" % (a["name"], a["version"], "cannot be inspected" if a in bad else "unclear"))
         out.append("- Signed by: %s" % a["signer"])
-        if a["signer"].startswith("none"):
+        if a["signer"].startswith("none that"):
+            out.append("- **The maker cannot be confirmed.** Apple did not issue this signature. Cracked or altered copies often look "
+                       "like this. Unless you built it yourself, delete it and reinstall from the maker.")
+        elif a["signer"].startswith("none"):
             out.append("- **No developer signature.** Normal for something you built yourself. For an app you downloaded, "
                        "it can mean the copy was altered: delete it and reinstall from the maker.")
         if a.get("fake_entries"):
@@ -120,7 +123,16 @@ def build_report(apps, startup, conns, prot, expo, changes, agent=None):
         out += ["## What app updates changed", ""] + ["- %s" % c for c in changes] + [""]
     if odd_start:
         out += ["## Startup items to look at", ""]
-        out += ["- **%s**: %s. `%s`" % (s["name"], "; ".join(s["reasons"]), s["file"]) for s in odd_start] + [""]
+        groups = {}
+        for s in odd_start:
+            groups.setdefault((s["program"], "; ".join(s["reasons"])), []).append(s)
+        for (program, why), items in groups.items():
+            if len(items) == 1:
+                out.append("- **%s**: %s. `%s`" % (items[0]["name"], why, items[0]["file"]))
+            else:
+                names = ", ".join(s["name"] for s in items[:4]) + (" and %d more" % (len(items) - 4) if len(items) > 4 else "")
+                out.append("- **%d items run `%s`**: %s. %s" % (len(items), program, why, names))
+        out.append("")
     unread = [s for s in startup if s.get("unread")]
     if unread:
         out += ["## Startup items that could not be checked", ""]

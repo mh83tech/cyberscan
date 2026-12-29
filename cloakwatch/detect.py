@@ -155,6 +155,16 @@ def is_code(name, data):
     return name.endswith(CODE_EXT) or data[:4] in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
 
 
+def apple_issued(path):
+    """Anyone can make a certificate with any name. Only one issued by Apple says who the maker is."""
+    try:
+        p = subprocess.run(["/usr/bin/codesign", "--verify", "--ignore-resources", "-R", "=anchor apple generic", path],
+                           capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return True  # could not test, so do not accuse
+    return "failed to satisfy" not in p.stderr
+
+
 def signer(path):
     try:
         out = subprocess.run(["/usr/bin/codesign", "-dv", "--verbose=2", path], capture_output=True, text=True,
@@ -163,7 +173,7 @@ def signer(path):
         return "unknown"
     found = re.search(r"^Authority=(.+)$", out, re.M)
     if found:
-        return found.group(1)
+        return found.group(1) if apple_issued(path) else 'none that Apple recognises (it calls itself "%s")' % found.group(1)[:60]
     if "Signature=adhoc" in out:
         return "none (self-made signature)"
     return "none" if "not signed" in out else "unknown"

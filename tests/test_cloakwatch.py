@@ -99,6 +99,12 @@ class Detect(unittest.TestCase):
         fake = make_app(self.dir, "1", {"blob.dat": SECRET, "main.js": CODE}, name="Xcode")
         self.assertEqual(cli.grade(detect.scan_app(fake)), "bad")
 
+    def test_home_made_certificate_is_not_a_maker(self):
+        reply = mock.Mock(stderr="Authority=Antibiotics\ntest-requirement: code failed to satisfy specified code requirement(s)")
+        with mock.patch.object(detect.subprocess, "run", return_value=reply):
+            self.assertTrue(detect.signer("/x").startswith("none that Apple recognises"))
+        self.assertFalse(detect.signer("/Applications/Safari.app").startswith("none"))
+
     def test_update_diff(self):
         old = self.scan({"main.js": b"x"})
         new = self.scan({"blob.dat": SECRET, "main.js": CODE + b'"IOPlatformSerialNumber"'})

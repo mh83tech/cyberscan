@@ -68,6 +68,8 @@ def scan_apps(paths, progress=True, workers=None):
 def grade(r):
     """bad = the app's own code names a locked file, or the archive is booby-trapped against inspection.
     unsure = locked file nobody names, no developer signature, or not fully readable."""
+    if r.get("skipped"):
+        return "ok"
     if any(o["opened_by"] for o in r["locked"]) or r.get("fake_entries"):
         return "bad"
     if r["locked"] or r["errors"] or not r["files"] or r["signer"].startswith("none"):
@@ -137,6 +139,8 @@ def build_report(apps, startup, conns, prot, expo, changes, agent=None):
             "- What a locked file does, or whether it ever ran or sent anything.",
             "- Payloads that are not encrypted, are scrambled to look like ordinary data, or are downloaded later.",
             "- Files over 64 MB past their first 64 MB, and short-lived connections.",
+            "- Inside apps made by Apple. Their signature was checked, but they were not opened: %s."
+            % (", ".join(a["name"] for a in apps if a.get("skipped")) or "none here"),
             "- What an AI agent does while it works, or settings kept inside a single project folder.",
             "- A clean result is not a guarantee. This does not replace updates or antivirus."]
     return "\n".join(out) + "\n"

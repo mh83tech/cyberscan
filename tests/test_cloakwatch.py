@@ -94,6 +94,11 @@ class Detect(unittest.TestCase):
         r = detect.scan_app(app)
         self.assertEqual((r["fake_entries"], len(r["locked"]), cli.grade(r)), (1, 1, "bad"))
 
+    def test_only_apples_own_signature_is_skipped(self):
+        self.assertTrue(detect.scan_app("/System/Applications/Calculator.app")["skipped"])
+        fake = make_app(self.dir, "1", {"blob.dat": SECRET, "main.js": CODE}, name="Xcode")
+        self.assertEqual(cli.grade(detect.scan_app(fake)), "bad")
+
     def test_update_diff(self):
         old = self.scan({"main.js": b"x"})
         new = self.scan({"blob.dat": SECRET, "main.js": CODE + b'"IOPlatformSerialNumber"'})

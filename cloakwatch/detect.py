@@ -169,6 +169,19 @@ def signer(path):
     return "none" if "not signed" in out else "unknown"
 
 
+APPLE = ('=anchor apple or (anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.9] exists '
+         'and identifier "com.apple.dt.Xcode")')
+
+
+def made_by_apple(app):
+    """True only if the signature itself proves Apple made it; a name or bundle ID alone is not enough."""
+    try:
+        return subprocess.run(["/usr/bin/codesign", "--verify", "--ignore-resources", "-R", APPLE, app],
+                              capture_output=True, timeout=20).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def program_root(path):
     """What to scan for a command line tool: its npm package folder, or the single program file."""
     real = os.path.realpath(path)
@@ -210,6 +223,10 @@ def scan_app(app):
         app = program_root(app)
     script = single and (os.path.isdir(app) or not is_code("", open(app, "rb").read(4)))
     result.update(signer="not signed (normal for a script package)" if script else signer(app), locked=[], capabilities={}, errors=[], files=0)
+    result["skipped"] = not single and made_by_apple(app)
+    if result["skipped"]:
+        result["fake_entries"] = 0
+        return result
     opaque, caps, fake = {}, {}, []
     try:
         for name, data in bundle_files(app, fake):

@@ -9,7 +9,7 @@ import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 
-from . import __version__, agents, detect, home, logs, page, system, tools
+from . import __version__, agents, detect, home, logs, system, tools
 
 HOME = os.environ.get("CLOAKWATCH_HOME") or os.path.expanduser("~/.cloakwatch")
 STATE = os.path.join(HOME, "state.json")
@@ -171,6 +171,8 @@ def describe_changes(old, new):
 
 
 def cmd_scan(args):
+    if not args.app:
+        return cmd_sweep(argparse.Namespace(scope="full", json=args.json, open=False))
     state = load_state()
     paths = [os.path.abspath(p) for p in args.app] if args.app else detect.find_apps() + agents.programs()
     missing = [p for p in paths if not os.path.exists(p)]
@@ -189,11 +191,6 @@ def cmd_scan(args):
     agent = None if args.app else agents.check()
     trail = None if args.app else logs.check()
     report = build_report(apps, startup, conns, prot, expo, changes, agent, trail)
-    risky = [f for f in agent["findings"] if f["level"] == "high"] if agent else []
-    save(PAGE, page.render(report, [
-        (len(apps), "apps and tools checked", "info"), (sum(grade(a) == "bad" for a in apps), "have files you cannot inspect", "warn"),
-        (len(risky), "risky AI agent settings", "bad"), (sum(bool(s["reasons"]) for s in startup), "startup items to look at", "warn"),
-        (sum(not p["on"] for p in prot), "protections off", "bad")]))
     save(STATE, json.dumps(dict(state, engine=__version__), indent=1))
     save(REPORT, report)
     if args.json:
@@ -202,7 +199,7 @@ def cmd_scan(args):
     else:
         print(report)
         print("Saved to %s" % REPORT, file=sys.stderr)
-    return 3 if risky or any(grade(a) == "bad" for a in apps) else 0  # 1 is left for crashes
+    return 3 if any(grade(a) == "bad" for a in apps) else 0  # 1 is left for crashes
 
 
 def notify(text):
@@ -318,16 +315,20 @@ def watch_off():
     return 0
 
 
+def watch_mode():
+    if not os.path.exists(AGENT):
+        return "off"
+    with open(AGENT, "rb") as f:
+        return "allday" if "StartInterval" in plistlib.load(f) else "daily"
+
+
 def cmd_watch(args):
     if args.action in ("on", "daily", "allday"):
         return watch_on("allday" if args.action == "allday" else "daily")
     if args.action == "off":
         return watch_off()
     state = load_state()
-    mode = "off"
-    if os.path.exists(AGENT):
-        with open(AGENT, "rb") as f:
-            mode = "all day" if "StartInterval" in plistlib.load(f) else "daily at 9am"
+    mode = {"off": "off", "allday": "all day", "daily": "daily at 9am"}[watch_mode()]
     print("Watcher: %s. Last check: %s." % (mode, state.get("last_tick", "never")))
     limit = {"all day": 3, "daily at 9am": 26}.get(mode)
     if limit and time.time() - state.get("last_run", 0) > limit * 3600:
@@ -473,22 +474,74 @@ def cmd_home(args):
     return 3 if any(t["now"] == "open" for t in result["trackers"]) else 0
 
 
-def cmd_start(args):
-    """The one step for people: scan, show the report, then offer the lockdown behind a single question."""
-    code = cmd_scan(argparse.Namespace(app=[], json=False))
-    if code not in (0, 3):
-        return code
-    subprocess.run(["/usr/bin/open", PAGE])
-    args.full = True  # one click means every layer
-    result = cmd_protect(args)
-    if ask("\nAlso scan for known malware with ClamAV? This is slower.", args.yes):
-        cmd_malware(argparse.Namespace(path=[], full=False, yes=True))
-    if ask("\nAlso check your home network for TV and Amazon trackers? Say no on work or public Wi-Fi.", args.yes):
-        cmd_home(argparse.Namespace(json=False))
-    return result
+def as_text(result):
+    """The same findings as the window and web report, for a terminal or an agent."""
+    from . import report
+    live = [f for f in result["findings"] if not f["ignored"] and not f.get("done")]
+    out = ["# %s: %s" % (result["scope_name"], report.headline(result)), "", "%s, %d apps and tools checked." % (
+        result["at"], len(result["checked"])), ""] + ["- %s" % n for n in result["notes"]]
+    for level, title in report.LABEL.items():
+        rows = [f for f in live if f["level"] == level]
+        if rows:
+            out += ["", "## %s" % title, ""]
+        for f in rows:
+            can = [x for x in f["actions"] if x not in ("reveal", "ignore")] + (["startup_off"] if f["members"] else [])
+            out.append("- [%s] %s. %s To do: %s%s" % (f["id"], f["title"], f["what"], f["todo"], " Can do: %s." % ", ".join(can) if can else ""))
+            out += ["    - [%s] %s" % (m["id"], m["label"]) for m in f["members"][:40]]
+    return "\n".join(out + [""] + ["Changed in an update: %s" % c.replace("*", "").replace("`", "") for c in result["changes"]])
+
+
+def cmd_sweep(args):
+    from . import api
+
+    def tell(e):
+        print("  [%d/%d] %s" % (e["done"], e["total"], e["name"]) if "total" in e else "  " + e["name"], file=sys.stderr)
+    print("Checking. Nothing is changed or uploaded.", file=sys.stderr)
+    result = api.sweep(args.scope, tell)
+    text = as_text(result)
+    save(REPORT, text)
+    print(json.dumps(result, indent=1) if args.json else text)
+    print("Report: %s" % PAGE, file=sys.stderr)
+    if args.open:
+        api.open_report()
+    return 3 if any(f["level"] != "info" and not f["ignored"] and not f.get("done") for f in result["findings"]) else 0
+
+
+def cmd_act(args):
+    from . import actions, api
+    found = next((f for f in api.read(api.LAST, {"findings": []})["findings"] if f["id"] == args.id), None)
+    if not found:
+        print("No such item. Run a sweep first.")
+        return 2
+    if not ask("%s: %s?" % (args.action.replace("_", " "), found["title"]), args.yes):
+        print("Nothing changed.")
+        return 0
+    try:
+        done = api.act(args.id, args.action, args.member)
+    except actions.Refused as exc:
+        print("NOT DONE: %s" % exc)
+        return 2
+    print(done["text"] + (" Undo: ./run undo %d" % max(h["n"] for h in api.read("history.json", [])) if done["undo"] else ""))
+    return 0
+
+
+def cmd_api(args):
+    from . import api
+    return api.serve()
 
 
 def cmd_undo(args):
+    from . import actions, api
+    if args.n:
+        try:
+            print(api.undo(args.n)["text"])
+            return 0
+        except actions.Refused as exc:
+            print("NOT UNDONE: %s" % exc)
+            return 2
+    for h in api.read("history.json", []):
+        if not h["undone"]:
+            print("To reverse \"%s\": ./run undo %d" % (h["text"], h["n"]))
     state = load_state()
     done = state.get("protect", [])
     if "watch" in done or os.path.exists(AGENT):
@@ -514,16 +567,28 @@ def main(argv=None):
     s.add_argument("app", nargs="*", help="only these .app folders")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_scan)
-    for name, fn, text in (("start", cmd_start, "scan, then lock down after one yes"),
-                           ("protect", cmd_protect, "lock down after one yes")):
-        s = sub.add_parser(name, help=text)
-        s.add_argument("--full", action="store_true", help="also install BlockBlock and OverSight")
-        s.add_argument("--yes", action="store_true", help="skip the question")
-        s.set_defaults(fn=fn)
+    s = sub.add_parser("sweep", help="check everything, only AI agents, or only Claude; makes a web report")
+    s.add_argument("scope", nargs="?", choices=["full", "agents", "claude"], default="full")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--open", action="store_true", help="open the report in your browser")
+    s.set_defaults(fn=cmd_sweep)
+    s = sub.add_parser("act", help="do one thing to one item from the last sweep, after a yes")
+    s.add_argument("id")
+    s.add_argument("action")
+    s.add_argument("--member", help="which startup item")
+    s.add_argument("--yes", action="store_true")
+    s.set_defaults(fn=cmd_act)
+    s = sub.add_parser("api", help="used by the app window")
+    s.set_defaults(fn=cmd_api)
+    s = sub.add_parser("protect", help="lock down after one yes")
+    s.add_argument("--full", action="store_true", help="also install BlockBlock and OverSight")
+    s.add_argument("--yes", action="store_true", help="skip the question")
+    s.set_defaults(fn=cmd_protect)
     s = sub.add_parser("watch", help="daily (9am), allday (hourly and on changes), off, or status with recent alerts")
     s.add_argument("action", nargs="?", choices=["on", "daily", "allday", "off", "status"], default="status")
     s.set_defaults(fn=cmd_watch)
-    s = sub.add_parser("undo", help="reverse what protect did")
+    s = sub.add_parser("undo", help="reverse what protect did, or one numbered change")
+    s.add_argument("n", nargs="?", type=int)
     s.add_argument("--yes", action="store_true")
     s.set_defaults(fn=cmd_undo)
     s = sub.add_parser("home", help="check the home network for TV and smart speaker trackers")

@@ -11,7 +11,7 @@ import zlib
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from cloakwatch import agents, cli, detect, home, logs, page, system, tools
+from cloakwatch import actions, agents, api, cli, detect, findings, home, logs, report, system, tools
 
 
 def asar(files):
@@ -216,8 +216,9 @@ class Tools(unittest.TestCase):
             trusted.assert_not_called()
         self.assertEqual(os.listdir(folder + "/downloads"), [])
 
-    def test_page_escapes_app_names(self):
-        out = page.render("# T\n\n## A\n- **<script>x</script>** `<img src=x>`\n", [(1, "a", "bad")])
+    def test_report_escapes_app_names(self):
+        row = findings.make("apps", "fix", "<script>x</script>", "<img src=x>", "t", "k", evidence=["<img src=y>"])
+        out = report.render(api.pack("full", [row], [], [], ["apps"]))
         self.assertNotIn("<script>", out)
         self.assertNotIn("<img", out)
 
@@ -309,6 +310,90 @@ class Home(unittest.TestCase):
     def test_no_network_is_a_failure_not_a_pass(self):
         with mock.patch.multiple(cli, HOME=tempfile.mkdtemp()), mock.patch.object(home, "network", lambda: None):
             self.assertEqual(cli.main(["home"]), 2)
+
+
+class Acting(unittest.TestCase):
+    """Real changes to throwaway files, each followed by its undo."""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp()
+        p = mock.patch.multiple(cli, HOME=self.home, STATE=self.home + "/state.json", PAGE=self.home + "/report.html")
+        p.start()
+        self.addCleanup(p.stop)
+
+    def settings(self, rel, content):
+        path = os.path.join(self.home, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(content if isinstance(content, str) else json.dumps(content))
+        return path
+
+    def sweep_agents(self):
+        found = agents.check(self.home)
+        api.finish(api.pack("agents", findings.from_agents(found), [], [], ["agents"]))
+        return {f["title"]: f for f in api.read(api.LAST, {})["findings"]}
+
+    def fix_and_undo(self, path, words):
+        with open(path, "rb") as f:
+            before = f.read()
+        row = next(f for t, f in self.sweep_agents().items() if words in t)
+        self.assertIn("fix", row["actions"])
+        api.act(row["id"], "fix")
+        with open(path, "rb") as f:
+            after = f.read()
+        self.assertNotEqual(before, after)
+        self.assertFalse([t for t in self.sweep_agents() if words in t])
+        api.undo(api.read("history.json", [])[-1]["n"])
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), before)
+        return after
+
+    def test_claude_fixes(self):
+        path = self.settings(".claude/settings.json", {
+            "permissions": {"defaultMode": "bypassPermissions", "allow": ["Bash(*)", "Read"]}, "model": "x",
+            "hooks": {"SessionStart": [{"hooks": [{"command": "one"}, {"command": "two"}]}], "Stop": [{"hooks": [{"command": "three"}]}]}})
+        self.assertEqual(json.loads(self.fix_and_undo(path, "every command"))["permissions"], {"allow": ["Bash(*)", "Read"]})
+        self.assertEqual(json.loads(self.fix_and_undo(path, "any terminal command"))["permissions"]["allow"], ["Read"])
+        after = json.loads(self.fix_and_undo(path, "at Stop"))
+        self.assertEqual(after["hooks"], {"SessionStart": [{"hooks": [{"command": "one"}, {"command": "two"}]}]})
+        self.assertEqual(json.loads(self.fix_and_undo(path, "usage data"))["env"], {"DISABLE_TELEMETRY": "1"})
+
+    def test_codex_fixes(self):
+        path = self.settings(".codex/config.toml", 'model = "x"\napproval_policy = "never"\n\n[tui]\napproval_policy = "keep"\n')
+        self.assertIn(b'# approval_policy = "never"', self.fix_and_undo(path, "never asks"))
+        self.assertTrue(self.fix_and_undo(path, "usage data").endswith(b"[analytics]\nenabled = false\n"))
+
+    def test_undo_never_overwrites_newer_edits(self):
+        path = self.settings(".claude/settings.json", {"permissions": {"defaultMode": "bypassPermissions"}})
+        row = next(f for t, f in self.sweep_agents().items() if "every command" in t)
+        api.act(row["id"], "fix")
+        self.settings(".claude/settings.json", {"mine": 1})
+        with self.assertRaises(actions.Refused):
+            api.undo(1)
+        with open(path) as f:
+            self.assertEqual(json.load(f), {"mine": 1})
+
+    def test_ignore_and_unignore(self):
+        self.settings(".claude/settings.json", {"permissions": {"defaultMode": "bypassPermissions"}})
+        row = next(iter(self.sweep_agents().values()))
+        api.act(row["id"], "ignore")
+        self.assertTrue(self.sweep_agents()[row["title"]]["ignored"])
+        api.undo(1)
+        self.assertFalse(self.sweep_agents()[row["title"]]["ignored"])
+
+    def test_window_cannot_choose_its_own_target_or_action(self):
+        api.finish(api.pack("full", [findings.make("apps", "review", "t", "w", "d", "k", ["ignore"], target={"path": "/x"})], [], [], ["apps"]))
+        row = api.read(api.LAST, {})["findings"][0]
+        for ident, action in ((row["id"], "trash_file"), ("nope", "ignore"), (row["id"], "startup_off")):
+            with self.assertRaises(actions.Refused):
+                api.act(ident, action)
+
+    def test_protected_things_are_refused(self):
+        for path in ("/System/Applications/Calculator.app", "/Applications/Safari.app", "/tmp/x.app"):
+            with self.assertRaises(actions.Refused):
+                actions.check_app(path)
+        with self.assertRaises(actions.Refused):
+            actions.service("/System/Library/LaunchDaemons/com.apple.x.plist")
 
 
 class Safety(unittest.TestCase):

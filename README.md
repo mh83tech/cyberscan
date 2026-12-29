@@ -10,9 +10,12 @@ Free and open source. The checks run on your Mac and Cloakwatch never uploads yo
 
 ## Use it
 
-**One click:** double-click `Start Cloakwatch.command`. It scans, shows the report, then asks once before setting up every layer. macOS will ask you to approve each tool.
+**One click:** open the app and press **Sweep**. **Check Claude** and **Check AI agents** are quicker checks. Every finding says what it is, what to do, and has buttons: quit an app, move it to the Trash, turn off a startup item, fix an agent setting, or ignore it. Each change asks first, and History can undo most of them.
 
 ```
+./run sweep      # full check with a web report (add: agents, claude, --open, --json)
+./run act ID quit   # do one thing to one finding, after a yes
+./run undo N     # reverse that change
 ./run scan       # full check; changes nothing
 ./run agents     # check Claude Code, Codex, Cursor and other AI agents; changes nothing
 ./run logs       # look back 24 hours: mic, camera and screen use, Apple malware results, installs

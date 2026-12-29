@@ -6,13 +6,28 @@ out=$1
 name=${2:-Cloakwatch}
 version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$root/cloakwatch/__init__.py")
 app="$out/$name.app"
+res="$app/Contents/Resources"
 mkdir -p "$out"
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/cloakwatch"
-cp "$root"/cloakwatch/*.py "$app/Contents/Resources/cloakwatch/"
-cp "$root/run" "$root/LICENSE" "$root/packaging/prepare.sh" "$app/Contents/Resources/"
-clang -Os -Wall -Werror -arch arm64 -arch x86_64 -mmacosx-version-min=11.0 -framework CoreFoundation \
-  -o "$app/Contents/MacOS/launcher" "$root/packaging/launcher.c"
+mkdir -p "$app/Contents/MacOS" "$res/cloakwatch" "$res/app"
+cp "$root"/cloakwatch/*.py "$res/cloakwatch/"
+cp "$root"/app/index.html "$root"/app/style.css "$root"/app/app.js "$res/app/"
+cp "$root/LICENSE" "$res/"
+for arch in arm64 x86_64; do
+  swiftc -O -target "$arch-apple-macos11.0" -o "$out/window-$arch" "$root/app/main.swift"
+done
+lipo -create "$out/window-arm64" "$out/window-x86_64" -output "$app/Contents/MacOS/window"
+rm "$out/window-arm64" "$out/window-x86_64"
+if [ -f "$root/app/icon.png" ]; then
+  set="$out/icon.iconset"
+  mkdir -p "$set"
+  for size in 16 32 128 256 512; do
+    sips -z $size $size "$root/app/icon.png" --out "$set/icon_${size}x$size.png" >/dev/null
+    sips -z $((size * 2)) $((size * 2)) "$root/app/icon.png" --out "$set/icon_${size}x$size@2x.png" >/dev/null
+  done
+  iconutil -c icns "$set" -o "$res/icon.icns"
+  rm -r "$set"
+fi
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -20,11 +35,13 @@ cat > "$app/Contents/Info.plist" <<EOF
 <key>CFBundleName</key><string>$name</string>
 <key>CFBundleDisplayName</key><string>$name</string>
 <key>CFBundleIdentifier</key><string>dev.cloakwatch.app</string>
-<key>CFBundleExecutable</key><string>launcher</string>
+<key>CFBundleExecutable</key><string>window</string>
+<key>CFBundleIconFile</key><string>icon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>CFBundleVersion</key><string>$version</string>
 <key>LSMinimumSystemVersion</key><string>11.0</string>
+<key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 EOF
 plutil -lint "$app/Contents/Info.plist"

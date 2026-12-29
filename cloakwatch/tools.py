@@ -5,10 +5,11 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import urllib.request
 
 from .home import FILTER_DNS
-from .system import run
+from .system import admin, run
 
 NETWORKSETUP = "/usr/sbin/networksetup"
 UNSET = "There aren't any DNS Servers"
@@ -61,8 +62,11 @@ def install(folder, key):
     if not path:
         return False
     if key == "clamav":
-        return trusted(path, team, "install") and subprocess.run(
-            ["/usr/bin/sudo", "/usr/sbin/installer", "-pkg", path, "-target", "/"]).returncode == 0 and bool(clamav())
+        if not trusted(path, team, "install"):
+            return False
+        command = ["/usr/sbin/installer", "-pkg", path, "-target", "/"]
+        ok = subprocess.run(["/usr/bin/sudo"] + command).returncode == 0 if sys.stdin.isatty() else admin(command)[0]
+        return ok and bool(clamav())
     work = os.path.join(folder, "downloads", key)
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work)

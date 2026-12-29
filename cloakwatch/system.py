@@ -4,6 +4,7 @@ import ipaddress
 import os
 import plistlib
 import re
+import shlex
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
@@ -20,6 +21,13 @@ def run(*cmd, timeout=20):
         return p.returncode, p.stdout + p.stderr
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 1, str(exc)
+
+
+def admin(command, timeout=900):
+    """Run one command as administrator through macOS's own password window. Returns (worked, cancelled)."""
+    script = "on run argv\ndo shell script (item 1 of argv) with administrator privileges\nend run"
+    code, out = run("/usr/bin/osascript", "-e", script, " ".join(shlex.quote(c) for c in command), timeout=timeout)
+    return code == 0, "-128" in out
 
 
 def in_temp(path):

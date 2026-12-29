@@ -1,0 +1,246 @@
+"""One engine for the window, the command line and agents. The window sends one JSON request on stdin and reads JSON lines."""
+import json
+import os
+import signal
+import sys
+import time
+from concurrent.futures import ProcessPoolExecutor
+
+from . import __version__, actions, agents, cli, detect, findings, home, logs, report, system, tools
+
+LAST = "last.json"
+SCOPES = {"full": "Full sweep", "claude": "Claude check", "agents": "AI agent check"}
+
+
+def path_of(name):
+    return os.path.join(cli.HOME, name)
+
+
+def read(name, default):
+    try:
+        with open(path_of(name)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def write(name, data):
+    cli.save(path_of(name), json.dumps(data, indent=1))
+
+
+def scan(paths, tell, workers=None):
+    """Scan apps, reusing earlier results for any that have not changed since."""
+    state = cli.load_state()
+    prints = {p: cli.fingerprint(p) for p in paths}
+    done = {p: state["apps"][p] for p in paths if state["apps"].get(p, {}).get("fingerprint") == prints[p]}
+    todo, changes = [p for p in paths if p not in done], []
+    tell({"event": "progress", "done": len(done), "total": len(paths), "name": "Starting"})
+    if todo:
+        with ProcessPoolExecutor(workers or max(1, min(4, (os.cpu_count() or 2) // 2))) as pool:
+            for result in pool.map(detect.scan_app, todo):
+                old = state["apps"].get(result["path"])
+                changes += cli.describe_changes(old, result) if old else []
+                done[result["path"]] = dict(result, fingerprint=prints[result["path"]])
+                tell({"event": "progress", "done": len(done), "total": len(paths), "name": result["name"]})
+        fresh = cli.load_state()  # reload: something else may have saved while we scanned
+        fresh["apps"].update({p: done[p] for p in todo})
+        write("state.json", dict(fresh, engine=__version__))
+    return [done[p] for p in paths], changes
+
+
+def pack(scope, rows, apps, changes, areas, notes=()):
+    ignored = set(cli.load_state().get("ignored", []))
+    rows = findings.order(rows)
+    for f in rows:
+        f["ignored"] = f["id"] in ignored
+    return {"scope": scope, "scope_name": SCOPES[scope], "at": time.strftime("%Y-%m-%d %H:%M"), "version": __version__,
+            "areas": areas, "findings": rows, "changes": [c.replace("*", "").replace("`", "") for c in changes], "notes": list(notes),
+            "checked": [{"name": a["name"], "version": a["version"], "signer": a["signer"],
+                         "result": "Made by Apple" if a.get("skipped") else {"ok": "Clear", "bad": "Review", "unsure": "Review"}[cli.grade(a)]}
+                        for a in apps]}
+
+
+def sweep(scope="full", tell=lambda e: None):
+    if scope not in SCOPES:
+        raise actions.Refused("Unknown sweep.")
+    paths = detect.find_apps() + agents.programs()
+    if scope != "full":
+        wanted = findings.is_claude if scope == "claude" else findings.is_ai
+        paths = [p for p in paths if wanted(detect.app_info(p))]
+    apps, changes = scan(paths, tell)
+    tell({"event": "stage", "name": "Checking AI agent settings"})
+    agent = agents.check()
+    notes = []
+    if scope == "claude":
+        agent["findings"] = [f for f in agent["findings"] if f["tool"].startswith("Claude")]
+        for a in apps:
+            clear = not a["locked"] and not a["errors"] and a["files"]
+            notes.append("%s %s: %s" % (a["name"], a["version"], "no hidden component found." if clear else "see the findings below."))
+        if not any(a["path"].endswith(".app") for a in apps):
+            notes.append("Claude Desktop is not installed on this Mac.")
+        if not any(not a["path"].endswith(".app") for a in apps):
+            notes.append("Claude Code was not found on this Mac.")
+    rows = [f for a in apps for f in findings.from_app(a)] + findings.from_agents(agent)
+    areas = ["apps", "agents"]
+    if scope == "full":
+        tell({"event": "stage", "name": "Checking startup items and connections"})
+        rows += findings.from_startup(system.startup_items()) + findings.from_connections(system.connections())
+        tell({"event": "stage", "name": "Checking protection"})
+        missing = [(key, name, what) for name, (key, what) in cli.TOOLS.items()
+                   if not cli.installed(name) and not (name == "LuLu" and system.outgoing_firewall())]
+        rows += findings.from_protection(system.protections(), missing, bool(tools.dns_services()))
+        tell({"event": "stage", "name": "Reading activity logs"})
+        rows += findings.from_logs(logs.check())
+        areas += ["startup", "protection", "logs"]
+        # Keep the last network and malware results: they are run separately and would otherwise vanish.
+        before = read(LAST, {})
+        for area in ("network", "malware"):
+            if area in before.get("areas", []):
+                areas.append(area)
+                rows += [f for f in before["findings"] if f["area"] == area]
+    result = pack(scope, rows, apps, changes, areas, notes)
+    if scope == "full":
+        result["exposure"] = system.exposure()
+    return finish(result)
+
+
+def finish(result):
+    write(LAST, result)
+    cli.save(cli.PAGE, report.render(result))
+    return result
+
+
+def add_area(area, rows):
+    """Put a separately run check into the current result."""
+    result = read(LAST, None) or pack("full", [], [], [], [])
+    result["areas"] = [a for a in result["areas"] if a != area] + [area]
+    ignored = set(cli.load_state().get("ignored", []))
+    rows = [dict(f, ignored=f["id"] in ignored) for f in rows]
+    result["findings"] = findings.order([f for f in result["findings"] if f["area"] != area] + rows)
+    return finish(result)
+
+
+def network(tell=lambda e: None):
+    tell({"event": "stage", "name": "Checking your home network"})
+    return add_area("network", findings.from_network(home.check()))
+
+
+def malware(tell=lambda e: None):
+    if not tools.clamav():
+        tell({"event": "stage", "name": "Getting ClamAV (150 MB). macOS will ask for your password"})
+        if not tools.install(cli.HOME, "clamav"):
+            raise actions.Refused("ClamAV was not installed, so nothing was scanned.")
+    tell({"event": "stage", "name": "Scanning files for known malware"})
+    return add_area("malware", findings.from_malware(tools.malware_scan(cli.HOME, tools.malware_targets())))
+
+
+def act(ident, action, member=None):
+    result = read(LAST, {"findings": []})
+    finding = next((f for f in result["findings"] if f["id"] == ident), None)
+    if not finding:
+        raise actions.Refused("That item is no longer listed. Sweep again.")
+    if action == "ignore":
+        state = cli.load_state()
+        state["ignored"] = sorted(set(state.get("ignored", [])) | {ident})
+        write("state.json", dict(state, engine=__version__))
+        text, undo = "Ignoring: %s" % finding["title"], {"op": "unignore", "id": ident}
+        finding["ignored"] = True
+    else:
+        text, undo = actions.perform(finding, action, member, cli.HOME)
+    if undo:
+        history = read("history.json", [])
+        history.append({"n": max([h["n"] for h in history] or [0]) + 1, "at": time.strftime("%Y-%m-%d %H:%M"), "text": text,
+                        "undo": undo, "undone": False})
+        write("history.json", history)
+    if action not in ("ignore", "reveal", "quit"):
+        if member:
+            for m in finding["members"]:
+                if m["id"] == member:
+                    m["done"] = text
+        if not member or all(m.get("done") for m in finding["members"]):
+            finding["done"] = text
+    finish(result)
+    return {"text": text, "undo": bool(undo), "result": result}
+
+
+def undo(number):
+    history = read("history.json", [])
+    entry = next((h for h in history if h["n"] == number), None)
+    if not entry or entry["undone"]:
+        raise actions.Refused("That was already undone.")
+    result = read(LAST, {"findings": []})
+    if entry["undo"]["op"] == "unignore":
+        state = cli.load_state()
+        state["ignored"] = [i for i in state.get("ignored", []) if i != entry["undo"]["id"]]
+        write("state.json", dict(state, engine=__version__))
+        for f in result["findings"]:
+            f["ignored"] = f["ignored"] and f["id"] != entry["undo"]["id"]
+        text = "It will show up again."
+    else:
+        text = actions.reverse(entry["undo"])
+    for f in result["findings"]:
+        if f.get("done") == entry["text"] or any(m.get("done") == entry["text"] for m in f["members"]):
+            f.pop("done", None)
+        for m in f["members"]:
+            if m.get("done") == entry["text"]:
+                del m["done"]
+    entry["undone"] = True
+    write("history.json", history)
+    if result.get("areas"):
+        finish(result)
+    return {"text": text, "result": result if result.get("areas") else None}
+
+
+def status():
+    state = cli.load_state()
+    return {"version": __version__, "result": read(LAST, None), "watch": cli.watch_mode(), "last_check": state.get("last_tick"),
+            "alerts": state.get("alerts", [])[-20:][::-1],
+            "history": [{k: h[k] for k in ("n", "at", "text", "undone")} for h in read("history.json", [])[::-1][:50]],
+            "clamav": bool(tools.clamav()), "others": system.other_security()}
+
+
+def watch(mode):
+    code = cli.watch_off() if mode == "off" else cli.watch_on(mode if mode == "allday" else "daily")
+    if code:
+        raise actions.Refused("macOS did not start the routine. Check System Settings > General > Login Items.")
+    return {"watch": cli.watch_mode()}
+
+
+def open_report():
+    if not os.path.exists(cli.PAGE):
+        raise actions.Refused("Run a sweep first.")
+    system.run("/usr/bin/open", cli.PAGE)
+    return {"text": cli.PAGE}
+
+
+def serve():
+    """Answer one request from the window. Anything a helper prints goes to stderr, so replies stay clean."""
+    out = os.fdopen(os.dup(1), "w")
+    os.dup2(2, 1)
+
+    def tell(event):
+        out.write(json.dumps(event) + "\n")
+        out.flush()
+    try:
+        os.setsid()  # own group, so Stop also ends the scan helpers
+    except OSError:
+        pass
+    signal.signal(signal.SIGTERM, lambda *_: os.killpg(0, signal.SIGKILL))
+    try:
+        request = json.load(sys.stdin)
+        args = request.get("args") or {}
+        reply = {
+            "status": status, "report": open_report,
+            "sweep": lambda: sweep(args.get("scope", "full"), tell),
+            "network": lambda: network(tell), "malware": lambda: malware(tell),
+            "act": lambda: act(str(args["id"]), str(args["action"]), args.get("member")),
+            "undo": lambda: undo(int(args["n"])), "watch": lambda: watch(str(args["mode"])),
+        }[request["cmd"]]()
+        tell({"event": "result", "data": reply})
+        return 0
+    except actions.Refused as exc:
+        tell({"event": "error", "text": str(exc)})
+        return 2
+    except Exception as exc:  # the window must never be left waiting
+        tell({"event": "error", "text": "Something went wrong (%s). Nothing else was changed." % type(exc).__name__})
+        raise

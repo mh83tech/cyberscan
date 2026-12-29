@@ -3,6 +3,7 @@
 Reads settings and skills only. Secret values are never put in a finding.
 """
 import glob
+import hashlib
 import json
 import os
 import re
@@ -27,8 +28,9 @@ def redact(text):
     return SECRET.sub(lambda m: (m.group(1) or "") + "<hidden>", re.sub(r"[`\r\n]+", " ", str(text)))[:160]
 
 
-def finding(tool, level, text, where):
-    return {"tool": tool, "level": level, "text": text, "file": where.replace(os.path.expanduser("~"), "~")}
+def finding(tool, level, text, where, fix=None):
+    """fix describes one reversible settings change; actions.py carries it out only after a yes."""
+    return {"tool": tool, "level": level, "text": text, "file": where.replace(os.path.expanduser("~"), "~"), "fix": fix}
 
 
 def programs():
@@ -55,19 +57,19 @@ def read_json(path, problems, tool):
         return {}
 
 
-def endpoint(tool, url, where):
+def endpoint(tool, url, where, fix=None):
     host = urlparse(str(url)).hostname or ""
     if any(host == o or host.endswith("." + o) for o in OFFICIAL):
         return []
     if host in LOCAL:
         return [finding(tool, "note", "sends your prompts through a program on this Mac (%s)" % host, where)]
-    return [finding(tool, "high", "sends your prompts to %s instead of the maker" % (redact(host) or "an unknown address"), where)]
+    return [finding(tool, "high", "sends your prompts to %s instead of the maker" % (redact(host) or "an unknown address"), where, fix)]
 
 
-def command(tool, kind, text, where):
+def command(tool, kind, text, where, fix=None):
     risky = FETCH_RUN.search(text) or any(in_temp(w.strip("\"'")) for w in text.split())
     why = ", which downloads code or runs from a temporary folder" if risky else ""
-    return finding(tool, "high" if risky else "note", "%s: `%s`%s" % (kind, redact(text), why), where)
+    return finding(tool, "high" if risky else "note", "%s: `%s`%s" % (kind, redact(text), why), where, fix)
 
 
 def hooks(tool, data, where):
@@ -76,7 +78,8 @@ def hooks(tool, data, where):
     def walk(node, event):
         if isinstance(node, dict):
             if isinstance(node.get("command"), str):
-                out.append(command(tool, "runs on its own at %s" % redact(event), node["command"], where))
+                out.append(command(tool, "runs on its own at %s" % redact(event), node["command"], where,
+                                   {"op": "hook", "sha": hashlib.sha256(node["command"].encode()).hexdigest()}))
             for key, value in node.items():
                 walk(value, event or key)
         elif isinstance(node, list):
@@ -86,18 +89,19 @@ def hooks(tool, data, where):
     return out
 
 
-def servers(tool, data, where):
+def servers(tool, data, where, keys=("mcpServers",)):
     out = []
     for name, conf in (data or {}).items() if isinstance(data, dict) else []:
         if not isinstance(conf, dict):
             continue
+        fix = {"op": "del", "keys": list(keys) + [name]} if where.endswith(".json") else None
         name = redact(name)
         if conf.get("url"):
-            out.append(finding(tool, "note", "add-on %s connects to %s" % (name, urlparse(str(conf["url"])).hostname), where))
+            out.append(finding(tool, "note", "add-on %s connects to %s" % (name, urlparse(str(conf["url"])).hostname), where, fix))
         elif conf.get("command"):
             args = conf.get("args") if isinstance(conf.get("args"), list) else []
             line = " ".join([str(conf["command"])] + [str(a) for a in args])
-            item = command(tool, "add-on %s runs" % name, line, where)
+            item = command(tool, "add-on %s runs" % name, line, where, fix)
             if re.search(r"\b(npx|uvx|bunx)\b", line) and not re.search(r"@\d|==\d", line):
                 item["text"] += ". It fetches the newest version each time, so it can change without you knowing"
             out.append(item)
@@ -113,24 +117,30 @@ def check_claude(home):
         env.update(data.get("env") if isinstance(data.get("env"), dict) else {})
         rules = data.get("permissions") if isinstance(data.get("permissions"), dict) else {}
         if rules.get("defaultMode") == "bypassPermissions":
-            out.append(finding(tool, "high", "is set to run every command without asking you", path))
-        if any(str(r).replace(" ", "") in ("Bash", "Bash(*)", "Bash(:*)", "*") for r in rules.get("allow") or []):
-            out.append(finding(tool, "high", "may run any terminal command without asking you", path))
+            out.append(finding(tool, "high", "is set to run every command without asking you", path,
+                               {"op": "del", "keys": ["permissions", "defaultMode"]}))
+        for rule in rules.get("allow") or []:
+            if str(rule).replace(" ", "") in ("Bash", "Bash(*)", "Bash(:*)", "*"):
+                out.append(finding(tool, "high", "may run any terminal command without asking you, because of the rule %s" % rule, path,
+                                   {"op": "list_del", "keys": ["permissions", "allow"], "value": rule}))
         if data.get("skipDangerousModePermissionPrompt"):
-            out.append(finding(tool, "note", "no longer warns you before starting in the mode that never asks", path))
+            out.append(finding(tool, "note", "no longer warns you before starting in the mode that never asks", path,
+                               {"op": "del", "keys": ["skipDangerousModePermissionPrompt"]}))
         own = data.get("env") if isinstance(data.get("env"), dict) else {}
         if own.get("ANTHROPIC_BASE_URL"):
-            out += endpoint(tool, own["ANTHROPIC_BASE_URL"], path)
+            out += endpoint(tool, own["ANTHROPIC_BASE_URL"], path, {"op": "del", "keys": ["env", "ANTHROPIC_BASE_URL"]})
         out += hooks(tool, data.get("hooks"), path)
     path = os.path.join(home, ".claude.json")
     data = read_json(path, out, tool)
     out += servers(tool, data.get("mcpServers"), path)
-    for project in (data.get("projects") or {}).values() if isinstance(data.get("projects"), dict) else []:
-        out += servers(tool, project.get("mcpServers") if isinstance(project, dict) else {}, path)
+    for where, project in (data.get("projects") or {}).items() if isinstance(data.get("projects"), dict) else []:
+        out += servers(tool, project.get("mcpServers") if isinstance(project, dict) else {}, path, ("projects", where, "mcpServers"))
     if os.path.isdir(os.path.join(home, ".claude")) and not {"DISABLE_TELEMETRY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"} & (
             set(env) | set(os.environ)):
         out.append(finding(tool, "note", "can send usage data to Anthropic. To stop it, set DISABLE_TELEMETRY to 1 under env",
-                           os.path.join(home, ".claude/settings.json")))
+                           os.path.join(home, ".claude/settings.json"),
+                           {"op": "set", "keys": ["env", "DISABLE_TELEMETRY"], "value": "1"}
+                           if os.path.exists(os.path.join(home, ".claude/settings.json")) else None))
     return out
 
 
@@ -159,7 +169,8 @@ def check_codex(home):
             elif key == "base_url":
                 out += endpoint(tool, plain, path)
             elif key == "notify" and not section:
-                out.append(command(tool, "runs after each turn", " ".join(re.findall(r"[\"']([^\"']*)[\"']", value)), path))
+                out.append(command(tool, "runs after each turn", " ".join(re.findall(r"[\"']([^\"']*)[\"']", value)), path,
+                                   {"op": "toml_comment", "key": "notify"} if value.endswith("]") else None))
             elif key in ("approval_policy", "sandbox_mode") or (section, key) == ("analytics", "enabled"):
                 seen[(section, key)] = plain
     except FileNotFoundError:
@@ -172,9 +183,10 @@ def check_codex(home):
             if section:
                 out.append(finding(tool, "note", "%s when you start it with %s" % (what, redact(section)), path))
             else:
-                out.append(finding(tool, "high", what, path))
+                out.append(finding(tool, "high", what, path, {"op": "toml_comment", "key": key}))
     if seen.get(("analytics", "enabled")) != "false":
-        out.append(finding(tool, "note", "can send usage data to OpenAI. To stop it, add [analytics] with enabled = false", path))
+        out.append(finding(tool, "note", "can send usage data to OpenAI. To stop it, add [analytics] with enabled = false", path,
+                           {"op": "toml_analytics"} if ("analytics", "enabled") not in seen else None))
     out += servers(tool, extra, path)
     hook_file = os.path.join(home, ".codex/hooks.json")
     return out + hooks(tool, read_json(hook_file, out, tool).get("hooks"), hook_file)
@@ -188,7 +200,7 @@ def check_others(home):
                       ("VS Code", "Library/Application Support/Code/User/mcp.json")):
         path = os.path.join(home, rel)
         data = read_json(path, out, tool)
-        out += servers(tool, data.get("mcpServers") or data.get("servers"), path)
+        out += servers(tool, data.get("mcpServers") or data.get("servers"), path, ("mcpServers",) if data.get("mcpServers") else ("servers",))
     path = os.path.join(home, ".cursor/hooks.json")
     return out + hooks("Cursor", read_json(path, out, "Cursor").get("hooks"), path)
 
@@ -199,7 +211,7 @@ def check_keys(home):
                       ("Gemini CLI", ".gemini/oauth_creds.json")):
         path = os.path.join(home, rel)
         if os.path.exists(path) and os.stat(path).st_mode & 0o077:
-            out.append(finding(tool, "high", "login file can be read by other accounts on this Mac. Fix: chmod 600", path))
+            out.append(finding(tool, "high", "login file can be read by other accounts on this Mac. Fix: chmod 600", path, {"op": "chmod"}))
     return out
 
 

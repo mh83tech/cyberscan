@@ -1,0 +1,192 @@
+"""Turn raw scan results into findings a person can act on: what it is, why it matters, what to do, which buttons."""
+import hashlib
+import os
+import re
+
+AREAS = (("apps", "Apps"), ("agents", "AI agents"), ("startup", "Startup items"), ("protection", "Protection"),
+         ("network", "Home network"), ("malware", "Malware"), ("logs", "Activity logs"))
+LEVELS = ("fix", "review", "info")  # act now / decide / good to know
+AI_APPS = ("com.anthropic.", "com.openai.", "com.todesktop.230313mzl4w4u92", "com.exafunction.windsurf", "com.google.antigravity",
+           "com.microsoft.VSCode", "dev.zed.", "ai.opencode.", "com.block.goose")
+AI_NAMES = ("claude", "codex", "chatgpt", "cursor", "windsurf", "antigravity", "devin", "opencode", "goose", "kiro", "zcode")
+
+
+def make(area, level, title, what, todo, key, actions=(), evidence=(), members=(), target=None):
+    ident = hashlib.sha256(("%s|%s" % (area, key)).encode()).hexdigest()[:12]
+    return {"id": ident, "area": area, "level": level, "title": title, "what": what, "todo": todo, "evidence": list(evidence),
+            "actions": list(actions), "members": list(members), "target": target or {}}
+
+
+def is_ai(app):
+    return app["id"].startswith(AI_APPS) or app["name"].lower().split(" ")[0] in AI_NAMES or not app["path"].endswith(".app")
+
+
+def is_claude(app):
+    return app["id"].startswith("com.anthropic.") or os.path.basename(app["path"]) == "claude"
+
+
+def from_app(a):
+    out, label = [], "%s %s" % (a["name"], a["version"])
+    bundle = a["path"].endswith(".app")
+    target = {"path": a["path"], "bundle_id": a["id"]}
+    buttons = ["quit", "trash", "reveal", "ignore"] if bundle else ["reveal", "ignore"]
+    if a.get("skipped"):
+        return out
+    if a["signer"].startswith("none that"):
+        out.append(make("apps", "fix", "The maker of %s can't be confirmed" % a["name"],
+                        "Apple did not issue its signature%s. Cracked or altered copies often look like this."
+                        % a["signer"].replace("none that Apple recognises (it calls itself ", ", which says it is from ").rstrip(")"),
+                        "If you did not build it yourself, move it to the Trash and download it again from the maker.",
+                        "signer|%s|%s" % (a["path"], a["signer"]), buttons, [a["path"]], target=target))
+    elif a["signer"].startswith("none"):
+        out.append(make("apps", "review", "%s has no developer signature" % a["name"],
+                        "Nobody has vouched for this app. That is normal for something you built yourself.",
+                        "If you downloaded it, check that you trust where it came from.",
+                        "unsigned|%s" % a["path"], buttons, [a["path"]], target=target))
+    if a.get("fake_entries"):
+        out.append(make("apps", "review", "%s is built to resist inspection" % a["name"],
+                        "It contains %d fake file entries that break inspection tools. This is often copy protection. "
+                        "The rest of the app was still checked." % a["fake_entries"],
+                        "Keep it if you trust the maker. If not, quit it and ask them why.",
+                        "fake|%s|%s" % (a["path"], a["version"]), buttons, ["Signed by: " + a["signer"]], target=target))
+    if a["locked"]:
+        used = [o for o in a["locked"] if o["opened_by"]]
+        digest = hashlib.sha256("".join(sorted(o["sha256"] for o in a["locked"])).encode()).hexdigest()
+        n = len(a["locked"])
+        lines = ["%s, %s bytes: %s" % (o["file"], format(o["size"], ","), o["why"]) for o in (used + [o for o in a["locked"] if o not in used])[:8]]
+        lines += ["and %d more" % (n - 8)] if n > 8 else []
+        lines += ["Code in this app can read: " + ", ".join(a["capabilities"])] if a["capabilities"] else []
+        out.append(make("apps", "review", "%s contains %s nobody can inspect" % (label, "a file" if n == 1 else "%d files" % n),
+                        "The contents are encrypted, so no scanner can tell what they do. AI models, virus lists and paid content are "
+                        "often encrypted too, so this is not proof of spying.",
+                        "Ask the maker what it is. If you do not like the answer, quit the app or move it to the Trash.",
+                        "locked|%s|%s" % (a["path"], digest), buttons, lines, target=target))
+    if a["errors"] or not a["files"]:
+        out.append(make("apps", "review", "%s could not be fully checked" % a["name"], "Some of it could not be read, so this app is not cleared.",
+                        "Update or reinstall it, then sweep again.", "error|%s|%s" % (a["path"], a["version"]), ["reveal", "ignore"],
+                        a["errors"][:3], target=target))
+    return out
+
+
+def from_agents(result):
+    out = []
+    groups = {}
+    for f in result["findings"]:
+        groups.setdefault((f["tool"], f["text"], f["level"], str(f.get("fix"))), []).append(f)
+    for (tool, text, level, _), items in groups.items():
+        f = items[0]
+        todo = {"high": "Turn this off unless you set it up on purpose.", "unread": "Open the file and check that it is valid.",
+                "note": "Nothing to do if you expected this."}[level]
+        path = os.path.expanduser(f["file"])
+        ran = re.findall(r"`([^`]*)`", text)
+        said = re.sub(r":? ?`[^`]*`", "", text).split(". ")
+        out.append(make("agents", {"high": "fix", "unread": "review", "note": "info"}[level], "%s %s" % (tool, said[0]),
+                        ". ".join(said[1:]) or "Found in its settings or in files it loads.", todo,
+                        "%s|%s|%s" % (tool, text, f["file"]), (["fix"] if f.get("fix") else []) + ["reveal", "ignore"],
+                        ["Runs: " + r for r in ran] + [i["file"] for i in items[:6]] + (["and %d more" % (len(items) - 6)] if len(items) > 6 else []),
+                        target={"path": path, "fix": f.get("fix")}))
+    return out
+
+
+def from_startup(items):
+    groups, out = {}, []
+    for s in items:
+        if s["reasons"]:
+            groups.setdefault((s["program"], "; ".join(s["reasons"])), []).append(s)
+    for (program, why), group in groups.items():
+        risky = "temporary" in why or "downloads" in why
+        members = [{"id": hashlib.sha256(s["file"].encode()).hexdigest()[:12], "label": s["name"], "file": s["file"]} for s in group]
+        name = group[0]["name"] if len(group) == 1 else "%d startup items" % len(group)
+        verb = "starts" if len(group) == 1 else "start"
+        out.append(make("startup", "fix" if risky else "review", "%s %s on its own and needs a look" % (name, verb)
+                        if len(group) == 1 else "%s run the same unsigned program" % name,
+                        "Reason: %s." % why, "Turn off anything you do not recognise. You can turn it back on later.",
+                        "%s|%s|%s" % (program, why, ",".join(m["id"] for m in members)), ["ignore"], [program], members))
+    unread = [s["name"] for s in items if s.get("unread")]
+    if unread:
+        out.append(make("startup", "info", "%d startup items could not be checked" % len(unread), "This account may not read them.",
+                        "Nothing to do unless you do not recognise a name.", "unread|" + ",".join(unread), ["ignore"], unread[:8]))
+    return out
+
+
+def from_connections(rows):
+    return [make("startup", "fix" if "temporary" in " ".join(c["reasons"]) else "review",
+                 "%s is online and needs a look" % os.path.basename(c["program"]), "Reason: %s." % "; ".join(c["reasons"]),
+                 "Find out what started it. Developer tools are often unsigned.", "online|" + c["program"], ["reveal", "ignore"],
+                 [c["program"], "Talking to " + ", ".join(c["destinations"][:4])], target={"path": c["program"]})
+            for c in rows if c["reasons"]]
+
+
+def from_protection(rows, tools_missing, dns_ready):
+    out = []
+    for p in rows:
+        if p["on"]:
+            continue
+        action = {"Incoming firewall": ["firewall"]}.get(p["name"], [])
+        if p["name"] == "Outgoing firewall":
+            continue  # covered by LuLu below
+        out.append(make("protection", "fix", "%s is off" % p["name"], "Your Mac has this built in, but it is not switched on.",
+                        "Turn it on." if action else "Fix: " + p["fix"], p["name"], action + ["ignore"]))
+    if dns_ready:
+        out.append(make("protection", "review", "Known trackers are not blocked on this Mac",
+                        "This Mac uses your provider's address lookup, which blocks nothing.",
+                        "Switch to AdGuard's free lookup. AdGuard will then see the site names this Mac looks up.", "dns", ["dns", "ignore"]))
+    for key, name, what in tools_missing:
+        out.append(make("protection", "review" if key == "lulu" else "info", "%s is not installed" % name,
+                        "Free and open source. It %s, and it stays running in the background." % what,
+                        "Install it if you want that. Its own window opens and macOS asks you to approve it.", key, [key, "ignore"]))
+    return out
+
+
+def from_logs(trail):
+    out = []
+    if trail["apple"] is None or trail["sensors"] is None:
+        out.append(make("logs", "info", "Activity logs were not checked", "macOS only lets an admin account read them.",
+                        "Sweep from an admin account to include them.", "unread", ["ignore"]))
+    for a in trail["apple"] or []:
+        out.append(make("logs", "fix", "Apple's malware scanner reported %s" % a["result"], "Reported by %s at %s." % (a["scanner"], a["when"]),
+                        "Restart your Mac, install updates, then run the malware scan.", "%s|%s" % (a["scanner"], a["when"]), ["ignore"]))
+    if trail["sensors"]:
+        lines = ["%s used the %s, last at %s" % (s["app"], s["used"], s["last"]) for s in trail["sensors"]]
+        out.append(make("logs", "info", "%d recent uses of your mic, camera or screen" % len(lines), "From the last %d hours." % trail["hours"],
+                        "Check that you recognise every app here.", "|".join(sorted("%s %s" % (s["app"], s["used"]) for s in trail["sensors"])),
+                        ["ignore"], lines[:12]))
+    return out
+
+
+def from_network(result):
+    if not result:
+        return [make("network", "review", "No home network found", "This Mac is not on a private network right now.",
+                     "Connect to your Wi-Fi and check again.", "none")]
+    is_open = [t for t in result["trackers"] if t["now"] == "open"]
+    unknown = [t for t in result["trackers"] if t["now"] == "unknown"]
+    out = []
+    if is_open:
+        out.append(make("network", "review", "%d of %d known TV and Amazon trackers can be reached from this network" % (len(is_open), len(result["trackers"])),
+                        "This shows what a TV or speaker here could reach, not what one sent.",
+                        "Turn off tracking in each device's privacy settings. To block it for the whole house, set your router's DNS servers to "
+                        "94.140.14.14 and 94.140.15.15, and write down the old ones first.",
+                        "open|" + result["network"]["router"], ["ignore"], ["%s: %s" % (t["for"], t["address"]) for t in is_open]))
+    if unknown:
+        out.append(make("network", "info", "%d tracker addresses could not be checked" % len(unknown), "The lookup gave no useful answer.",
+                        "Check again later.", "unknown", ["ignore"], [t["address"] for t in unknown]))
+    out.append(make("network", "info", "%d devices are on this network" % len(result["devices"]), "Names come from the devices themselves.",
+                    "If you do not recognise one, check it in your router's app.", "devices", [],
+                    ["%s: %s" % (d["ip"], d["name"] or "did not say what it is") for d in result["devices"]]))
+    return out
+
+
+def from_malware(result):
+    if not result["ok"]:
+        return [make("malware", "review", "The malware scan did not finish", result["why"] or "Unknown error.", "Run it again.", "failed")]
+    out = [make("malware", "fix", "%s matches known malware" % os.path.basename(path), "ClamAV calls it %s. Scanners can be wrong." % name,
+                "Look the name up, then move the file to the Trash.", "%s|%s" % (path, name), ["trash_file", "reveal", "ignore"], [path],
+                target={"path": path}) for path, name in result["infected"]]
+    out.append(make("malware", "info", "%s files scanned, %d matched" % (format(result["files"], ","), len(result["infected"])),
+                    "%d files could not be read." % result["unread"] if result["unread"] else "Checked against ClamAV's list of known malware.",
+                    "Nothing to do." if not result["infected"] else "See the matches above.", "done"))
+    return out
+
+
+def order(rows):
+    return sorted(rows, key=lambda f: (LEVELS.index(f["level"]), [a for a, _ in AREAS].index(f["area"]), f["title"].lower()))

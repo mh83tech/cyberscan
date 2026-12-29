@@ -1,0 +1,163 @@
+import base64
+import json
+import os
+import plistlib
+import struct
+import sys
+import tempfile
+import unittest
+import zlib
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from cloakwatch import cli, detect, system
+
+
+def asar(files):
+    tree, blob = {"files": {}}, b""
+    for name, data in files.items():
+        tree["files"][name] = {"size": len(data), "offset": str(len(blob))}
+        blob += data
+    head = json.dumps(tree).encode()
+    pad = head + b"\0" * (-len(head) % 4)
+    return struct.pack("<4I", 4, len(pad) + 8, len(pad) + 4, len(head)) + pad + blob
+
+
+def make_app(folder, version, files, name="Demo"):
+    res = os.path.join(folder, name + ".app", "Contents", "Resources")
+    os.makedirs(res, exist_ok=True)
+    with open(os.path.join(res, "..", "Info.plist"), "wb") as f:
+        plistlib.dump({"CFBundleShortVersionString": version, "CFBundleIdentifier": "x.demo"}, f)
+    with open(os.path.join(res, "app.asar"), "wb") as f:
+        f.write(asar(files))
+    return os.path.join(folder, name + ".app")
+
+
+def png(tail=b""):
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", b"\0" * 13) + chunk(b"IDAT", os.urandom(9000)) + chunk(b"IEND", b"") + tail
+
+
+SECRET = os.urandom(50000)
+CODE = b'readFile(join(dir,"blob.dat"))'
+
+
+class Detect(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+
+    def scan(self, files):
+        return detect.scan_app(make_app(self.dir, "1", files))
+
+    def test_locked_file_and_its_opener(self):
+        r = self.scan({"blob.dat": SECRET, "main.js": CODE})
+        self.assertEqual([o["file"] for o in r["locked"]], ["Contents/Resources/app.asar/blob.dat"])
+        self.assertTrue(r["locked"][0]["opened_by"])
+        self.assertEqual(cli.grade(r), "bad")
+
+    def test_locked_file_without_opener_is_unsure(self):
+        self.assertEqual(cli.grade(self.scan({"blob.dat": SECRET, "main.js": b"hi"})), "unsure")
+
+    def test_normal_files_are_quiet(self):
+        text = b"".join(b"line %d of ordinary text\n" % i for i in range(9000))
+        r = self.scan({"a.png": png(), "b.dat": text, "c.dat": zlib.compress(text * 3), "main.js": b"a.png b.dat c.dat"})
+        self.assertEqual(r["locked"], [])
+
+    def test_payload_hidden_in_image(self):
+        self.assertEqual(len(self.scan({"a.png": png(SECRET), "main.js": b"a.png"})["locked"]), 1)
+
+    def test_payload_with_fake_image_header(self):
+        self.assertEqual(len(self.scan({"a.png": b"\x89PNG\r\n\x1a\n" + SECRET, "main.js": b"a.png"})["locked"]), 1)
+
+    def test_payload_inside_code(self):
+        r = self.scan({"main.js": b'var p="' + base64.b64encode(SECRET) + b'"'})
+        self.assertEqual(cli.grade(r), "bad")
+
+    def test_broken_archive_is_not_reported_clean(self):
+        app = make_app(self.dir, "1", {"main.js": b"x"})
+        with open(os.path.join(app, "Contents/Resources/app.asar"), "wb") as f:
+            f.write(b"\xff" * 100)
+        self.assertEqual(cli.grade(detect.scan_app(app)), "unsure")
+
+    def test_fake_entries_do_not_stop_the_scan(self):
+        app = make_app(self.dir, "1", {"blob.dat": SECRET, "main.js": CODE})
+        path = os.path.join(app, "Contents/Resources/app.asar")
+        tree = {"files": {"trap": {"size": 1 << 30, "offset": "9007198180999167"},
+                          "blob.dat": {"size": len(SECRET), "offset": "0"},
+                          "main.js": {"size": len(CODE), "offset": str(len(SECRET))}}}
+        head = json.dumps(tree).encode()
+        pad = head + b"\0" * (-len(head) % 4)
+        with open(path, "wb") as f:
+            f.write(struct.pack("<4I", 4, len(pad) + 8, len(pad) + 4, len(head)) + pad + SECRET + CODE)
+        r = detect.scan_app(app)
+        self.assertEqual((r["fake_entries"], len(r["locked"]), cli.grade(r)), (1, 1, "bad"))
+
+    def test_update_diff(self):
+        old = self.scan({"main.js": b"x"})
+        new = self.scan({"blob.dat": SECRET, "main.js": CODE + b'"IOPlatformSerialNumber"'})
+        d = detect.compare(old, new)
+        self.assertEqual(len(d["locked_new"]), 1)
+        self.assertEqual(d["capabilities_new"], ["computer serial number"])
+
+
+class Watcher(unittest.TestCase):
+    def test_update_that_adds_payload_alerts_once(self):
+        folder, home = tempfile.mkdtemp(), tempfile.mkdtemp()
+        app = make_app(folder, "1.0", {"main.js": b"x"})
+        with mock.patch.multiple(cli, HOME=home, STATE=home + "/s.json"), \
+                mock.patch.object(detect, "find_apps", lambda extra=(): [app]), \
+                mock.patch.object(system, "startup_items", lambda: []), mock.patch.object(cli, "notify") as notify:
+            cli.main(["tick"])
+            self.assertEqual(notify.call_count, 0)
+            make_app(folder, "1.1", {"blob.dat": SECRET, "main.js": CODE})
+            cli.main(["tick"])
+            self.assertEqual(notify.call_count, 1)
+            self.assertIn("new locked file", notify.call_args[0][0])
+            cli.main(["tick"])
+            self.assertEqual(notify.call_count, 1)
+
+    def test_results_from_another_version_are_not_compared(self):
+        home = tempfile.mkdtemp()
+        with mock.patch.multiple(cli, HOME=home, STATE=home + "/s.json"):
+            cli.save(cli.STATE, json.dumps({"engine": "0", "apps": {"x": {}}, "protect": ["watch"]}))
+            self.assertEqual(cli.load_state()["apps"], {})
+            self.assertEqual(cli.load_state()["protect"], ["watch"])
+
+    def test_new_startup_item_alerts(self):
+        home, items = tempfile.mkdtemp(), []
+        with mock.patch.multiple(cli, HOME=home, STATE=home + "/s.json"), \
+                mock.patch.object(detect, "find_apps", lambda extra=(): []), \
+                mock.patch.object(system, "startup_items", lambda: items), mock.patch.object(cli, "notify") as notify:
+            cli.main(["tick"])
+            items.append({"file": "/x.plist", "reasons": ["runs from a temporary or shared folder"]})
+            cli.main(["tick"])
+            self.assertEqual(notify.call_count, 1)
+
+
+class Safety(unittest.TestCase):
+    def test_protect_does_nothing_without_a_yes(self):
+        home = tempfile.mkdtemp()
+        with mock.patch.multiple(cli, HOME=home, STATE=home + "/s.json"), mock.patch.object(cli, "watch_on") as on, \
+                mock.patch.object(cli.subprocess, "run") as run, \
+                mock.patch.object(system, "run", return_value=(0, "disabled")), \
+                mock.patch.object(cli.sys, "stdin", mock.Mock(isatty=lambda: False)):
+            cli.main(["protect"])
+            on.assert_not_called()
+            run.assert_not_called()
+
+    def test_unreadable_program_does_not_crash(self):
+        with mock.patch("builtins.open", side_effect=PermissionError):
+            self.assertIsNone(system.is_program("/x"))
+
+    def test_ids_are_masked(self):
+        self.assertNotIn("ABCDEFGH", system.mask("XXABCDEFGHYY"))
+
+    def test_only_public_addresses_count(self):
+        self.assertTrue(system.is_public("8.8.8.8"))
+        self.assertFalse(system.is_public("192.168.1.4"))
+        self.assertFalse(system.is_public("100.64.0.1"))
+
+
+if __name__ == "__main__":
+    unittest.main()

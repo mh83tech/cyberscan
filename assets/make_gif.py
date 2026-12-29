@@ -115,6 +115,31 @@ def layers(f, t):
     f.text(60, 478, "All free and open source, except Apple's firewall. Does not replace CrowdStrike or antivirus.", "small", DIM, ease(t, 4.3))
 
 
+def house(f, t):
+    f.text(60, 40, "It checks your home network too.", "title", k=ease(t, 0))
+    f.text(60, 86, "TVs, Rokus and Amazon devices can report on you.", "body", DIM, ease(t, 0.2))
+    blocked = t > 3.2
+    f.box(420, 170, 150, 220, CARD, GREEN if blocked else LINE, ease(t, 0.3))
+    f.text(495, 255, "Router", "bold", k=ease(t, 0.3), anchor="ma", bg=CARD)
+    if blocked:
+        f.text(495, 285, "filter on", "small", GREEN, ease(t, 3.2), "ma", CARD)
+    for i, (name, dest) in enumerate((("Smart TV", "what you watch"), ("Roku", "usage logs"), ("Echo, Fire TV", "device metrics"))):
+        y, start = 150 + i * 90, 0.5 + i * 0.3
+        f.box(60, y, 230, 58, CARD, LINE, ease(t, start), 10)
+        f.text(82, y + 17, name, "body", k=ease(t, start), bg=CARD)
+        k = ease(t, start + 0.8, 0.6)
+        if k > 0.02:
+            f.line(290, y + 29, 290 + 130 * k, y + 29, RED, 3)
+        if not blocked and k > 0.98:
+            k2 = ease(t, start + 1.4, 0.5)
+            f.line(570, y + 29, 570 + 100 * k2, y + 29, RED, 3)
+        color = GREEN if blocked else RED
+        f.box(670, y, 230, 58, CARD if blocked else "#3d1f24", color, ease(t, start + 1.5), 10)
+        f.text(690, y + 17, "blocked" if blocked else dest, "body", color, ease(t, start + 1.5), bg=CARD if blocked else "#3d1f24")
+    f.text(60, 450, "It finds open trackers and shows you the router setting to block them.", "body", k=ease(t, 3.5))
+    f.text(60, 482, "Blocks known trackers, not every one.", "small", DIM, ease(t, 3.8))
+
+
 def finish(f, t):
     f.text(480, 110, "Cloakwatch", "huge", k=ease(t, 0), anchor="ma")
     f.text(480, 178, "See what your apps are hiding.", "body", DIM, ease(t, 0.2), "ma")
@@ -128,7 +153,7 @@ def finish(f, t):
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         n = 0
-        for draw, seconds in ((problem, 4.6), (scan, 5.0), (layers, 7.6), (finish, 4.4)):
+        for draw, seconds in ((problem, 4.6), (scan, 5.0), (layers, 7.6), (house, 6.4), (finish, 4.4)):
             for i in range(int(seconds * FPS)):
                 f = Frame()
                 draw(f, i / FPS)

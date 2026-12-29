@@ -10,7 +10,7 @@ import zlib
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from cloakwatch import cli, detect, system
+from cloakwatch import cli, detect, home, system
 
 
 def asar(files):
@@ -133,6 +133,37 @@ class Watcher(unittest.TestCase):
             items.append({"file": "/x.plist", "reasons": ["runs from a temporary or shared folder"]})
             cli.main(["daily"])
             self.assertEqual(notify.call_count, 1)
+
+
+class Home(unittest.TestCase):
+    def test_verdicts(self):
+        real = ["8.8.8.8"]
+        self.assertEqual(home.verdict(real, real), "open")
+        self.assertEqual(home.verdict(["0.0.0.0"], real), "blocked")
+        self.assertEqual(home.verdict([], real), "blocked")
+        self.assertEqual(home.verdict([], []), "unknown")  # address is gone everywhere, so nothing was blocked
+        self.assertEqual(home.verdict(None, real), "unknown")  # no reply is never reported as safe
+
+    def test_dns_reply_parsing(self):
+        question = b"\x01a\x03com\0\0\x01\0\x01"
+        answer = b"\xc0\x0c\0\x01\0\x01\0\0\0\x3c\0\x04\x08\x08\x08\x08"
+        reply = b"ab\x81\x80\0\x01\0\x01\0\0\0\0" + question + answer
+        self.assertEqual(home.parse(reply, b"ab"), ["8.8.8.8"])
+        self.assertIsNone(home.parse(reply, b"zz"))
+
+    def test_device_names_are_cleaned(self):
+        self.assertEqual(home.clean("49&quot; Odyssey"), '49" Odyssey')
+        self.assertEqual(home.clean("a`<b>\x1b[31m*x*"), "ab31mx")
+
+    def test_device_cannot_point_us_elsewhere(self):
+        with mock.patch.object(home.urllib.request, "build_opener") as opener:
+            self.assertEqual(home.describe("192.168.1.5", "http://10.0.0.1/x.xml"), "")
+            self.assertEqual(home.describe("192.168.1.5", "file:///etc/passwd"), "")
+            opener.assert_not_called()
+
+    def test_no_network_is_a_failure_not_a_pass(self):
+        with mock.patch.multiple(cli, HOME=tempfile.mkdtemp()), mock.patch.object(home, "network", lambda: None):
+            self.assertEqual(cli.main(["home"]), 2)
 
 
 class Safety(unittest.TestCase):

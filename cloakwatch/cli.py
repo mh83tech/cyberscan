@@ -9,7 +9,7 @@ import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 
-from . import __version__, detect, system
+from . import __version__, detect, home, system
 
 HOME = os.environ.get("CLOAKWATCH_HOME") or os.path.expanduser("~/.cloakwatch")
 STATE = os.path.join(HOME, "state.json")
@@ -341,13 +341,27 @@ def cmd_protect(args):
     return 1 if failed else 0
 
 
+def cmd_home(args):
+    print("Checking this network. This takes about 10 seconds and changes nothing.", file=sys.stderr)
+    result = home.check()
+    text = home.report(result)
+    save(os.path.join(HOME, "home-report.md"), text)
+    print(json.dumps(result, indent=1) if args.json else text)
+    if not result:
+        return 2
+    return 3 if any(t["now"] == "open" for t in result["trackers"]) else 0
+
+
 def cmd_start(args):
     """The one step for people: scan, show the report, then offer the lockdown behind a single question."""
     code = cmd_scan(argparse.Namespace(app=[], json=False))
     if code not in (0, 3):
         return code
     args.full = True  # one click means every layer
-    return cmd_protect(args)
+    result = cmd_protect(args)
+    if ask("\nAlso check your home network for TV and Amazon trackers? Say no on work or public Wi-Fi.", args.yes):
+        cmd_home(argparse.Namespace(json=False))
+    return result
 
 
 def cmd_undo(args):
@@ -385,6 +399,9 @@ def main(argv=None):
     s = sub.add_parser("undo", help="reverse what protect did")
     s.add_argument("--yes", action="store_true")
     s.set_defaults(fn=cmd_undo)
+    s = sub.add_parser("home", help="check the home network for TV and smart speaker trackers")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_home)
     s = sub.add_parser("daily", help="quick check of what changed")
     s.add_argument("app", nargs="*")
     s.add_argument("--quiet", action="store_true")

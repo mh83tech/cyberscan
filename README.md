@@ -1,10 +1,10 @@
 # Cloakwatch
 
-**Find what your apps are hiding, lock your Mac down, and get told if it happens again.**
+**One security check for your Mac, your AI agents and your home network.**
 
 In December 2026, Claude Desktop shipped an encrypted component that collected details about people's computers. It was found because developers took the app apart by hand. Cloakwatch looks for that kind of hidden file in every app you have, and checks again each day for apps that changed.
 
-Free and open source. Everything runs on your Mac. Cloakwatch itself never uploads anything.
+Free and open source. The checks run on your Mac and Cloakwatch never uploads your files or results. It looks up tracker addresses for the home check and downloads tools only after you say yes.
 
 ![How Cloakwatch works](assets/how-it-works.gif)
 
@@ -14,13 +14,15 @@ Free and open source. Everything runs on your Mac. Cloakwatch itself never uploa
 
 ```
 ./run scan       # full check; changes nothing
+./run agents     # check Claude Code, Codex, Cursor and other AI agents; changes nothing
+./run malware    # scan for known malware with ClamAV; reports only
 ./run home       # check your home network for TV, Roku and Amazon trackers; changes nothing
 ./run daily      # quick check of what changed since last time
-./run protect    # daily check, Mac firewall and LuLu, after one yes (--full adds BlockBlock and OverSight)
+./run protect    # daily check, Mac firewall, tracker-blocking DNS and LuLu, after one yes (--full adds BlockBlock and OverSight)
 ./run undo       # reverse what protect did
 ```
 
-Needs macOS and Python 3.9 or newer. There is nothing else to install.
+Needs macOS and Python 3.9 or newer (part of Apple's free command line tools).
 
 **Using an AI agent?** Tell it: *"Read SKILL.md in this repo, run the scan, and explain what it finds. Then run the daily check every day at 9am."*
 
@@ -30,8 +32,10 @@ Needs macOS and Python 3.9 or newer. There is nothing else to install.
 |---|---|
 | **Scan** | Opens every app and finds files that are encrypted and unlabelled, hidden inside images or fonts, or packed into code. Also lists odd startup items, unsigned programs that are online, and protections that are off. |
 | **Show** | What any app can learn about your Mac without asking, with IDs masked. |
+| **Agents** | Checks what Claude Code, Codex, Cursor, Gemini CLI, Windsurf and VS Code may do without asking, which hooks and add-ons run beside them, whether your prompts go somewhere other than the maker, and whether skills contain hidden text or code that could take your logins. The agent programs themselves are scanned for locked files too. |
+| **Malware** | Runs [ClamAV](https://www.clamav.net), a free open source scanner, when you ask. It never deletes anything. |
 | **Home** | Lists devices on your network, tests whether known Samsung, LG, Vizio, Roku and Amazon tracker addresses are open, and gives the exact steps to block them. |
-| **Protect** | Turns on the Mac firewall and installs [LuLu](https://objective-see.org/products/lulu.html), which asks before an unknown app connects out. Optional: [BlockBlock](https://objective-see.org/products/blockblock.html) for startup items and [OverSight](https://objective-see.org/products/oversight.html) for the mic and camera. |
+| **Protect** | Turns on the Mac firewall, sets this Mac to AdGuard's free tracker-blocking DNS (only if you have no custom DNS), and installs [LuLu](https://objective-see.org/products/lulu.html), which asks before an unknown app connects out. Optional: [BlockBlock](https://objective-see.org/products/blockblock.html) for startup items and [OverSight](https://objective-see.org/products/oversight.html) for the mic and camera. |
 | **Watch** | Once a day at 9am, rechecks only the apps that changed, sends a notification if something new is hidden, then exits. Cloakwatch does not stay running. |
 
 ## Does it work?
@@ -48,14 +52,15 @@ It has no list of names to look for. We ran it on four real Claude Desktop versi
 ## What it cannot do
 
 - **It cannot tell you what a locked file does**, or whether it ran. AI models and virus databases are often encrypted too, so a flag means "ask the maker", not "this is spyware".
+- **The agent check reads settings, not behaviour.** It cannot see what an agent does while it works, or settings kept inside one project folder.
 - **It can be evaded** by code that is not encrypted, is scrambled to look like ordinary data, or is downloaded later.
 - **A firewall cannot separate hidden data from normal traffic** when both go to the same company. For that, close the app or block it fully.
-- **It does not replace CrowdStrike, antivirus or updates.** Those look for malware and malicious behaviour. Cloakwatch looks for files a trusted app does not let you inspect. On a work computer, ask IT before installing the extra tools.
+- **It does not replace CrowdStrike, antivirus or updates.** ClamAV finds known malware when you run it. It does not watch live behaviour all day like CrowdStrike does. On a work computer, ask IT before installing the extra tools.
 - **The home check tests your network, not each device.** It cannot see what a TV sent, stop a device that uses its own DNS, or stop a company selling data it already has. Blocking needs a change on your router, which Cloakwatch explains but does not make.
 - LuLu, BlockBlock and OverSight stay running in the background. macOS only for now.
 
 ## Credits
 
-[Symbolic Software](https://symbolic.software/blog/2026-12-29-umber-finch/) and [Umber-Finch-check](https://github.com/LayoutXML/Umber-Finch-check) for the public analysis. [Objective-See](https://objective-see.org) for LuLu, BlockBlock and OverSight. [AdGuard](https://adguard-dns.io/en/public-dns.html) for the free filtering DNS. If you want a full network monitor, look at [Wiretap](https://github.com/aixisstudio/Wiretap); on Windows, [WinSight](https://github.com/ClementG91/winsight).
+[Symbolic Software](https://symbolic.software/blog/2026-12-29-umber-finch/) and [Umber-Finch-check](https://github.com/LayoutXML/Umber-Finch-check) for the public analysis. [ClamAV](https://www.clamav.net) by Cisco Talos. [Objective-See](https://objective-see.org) for LuLu, BlockBlock and OverSight. [AdGuard](https://adguard-dns.io/en/public-dns.html) for the free filtering DNS. If you want a full network monitor, look at [Wiretap](https://github.com/aixisstudio/Wiretap); on Windows, [WinSight](https://github.com/ClementG91/winsight).
 
 MIT license.

@@ -132,6 +132,10 @@ def asar_members(path, fake=None):
 
 def bundle_files(app, fake=None):
     """Yield (relative name, bytes) for every regular file in the app, looking inside asar archives."""
+    if os.path.isfile(app):
+        with open(app, "rb") as f:
+            yield os.path.basename(app), f.read(512 << 20)
+        return
     for root, dirs, files in os.walk(app):
         dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root, d)) and d != "_CodeSignature"]
         for name in files:
@@ -165,7 +169,31 @@ def signer(path):
     return "none" if "not signed" in out else "unknown"
 
 
+def program_root(path):
+    """What to scan for a command line tool: its npm package folder, or the single program file."""
+    real = os.path.realpath(path)
+    folder = os.path.dirname(real)
+    while "node_modules" in folder and os.path.basename(folder) != "node_modules":
+        if os.path.isfile(os.path.join(folder, "package.json")):
+            return folder
+        folder = os.path.dirname(folder)
+    return real
+
+
+def program_info(path):
+    root, version = program_root(path), None
+    try:
+        with open(os.path.join(root, "package.json")) as f:
+            version = json.load(f).get("version")
+    except (OSError, ValueError, AttributeError):
+        found = re.search(r"\d+\.\d+\.\d+", root)
+        version = found.group() if found else None
+    return {"name": os.path.basename(path) + " (command line)", "path": path, "id": "", "version": str(version or "?")}
+
+
 def app_info(app):
+    if not app.endswith(".app"):
+        return program_info(app)
     try:
         with open(os.path.join(app, "Contents/Info.plist"), "rb") as f:
             info = plistlib.load(f)
@@ -177,7 +205,11 @@ def app_info(app):
 
 def scan_app(app):
     result = app_info(app)
-    result.update(signer=signer(app), locked=[], capabilities={}, errors=[], files=0)
+    single = not app.endswith(".app")
+    if single:
+        app = program_root(app)
+    script = single and (os.path.isdir(app) or not is_code("", open(app, "rb").read(4)))
+    result.update(signer="not signed (normal for a script package)" if script else signer(app), locked=[], capabilities={}, errors=[], files=0)
     opaque, caps, fake = {}, {}, []
     try:
         for name, data in bundle_files(app, fake):
@@ -186,7 +218,7 @@ def scan_app(app):
                 for cap, pattern in CAP_RE.items():
                     if cap not in caps and pattern.search(data):
                         caps[cap] = name
-                if name.endswith(CODE_EXT[:3]):
+                if single or name.endswith(CODE_EXT[:3]):
                     for match in B64_RE.finditer(data):
                         try:
                             raw = base64.b64decode(match.group()[:len(match.group()) // 4 * 4])

@@ -1,4 +1,4 @@
-"""cloakwatch: find hidden payloads in your apps, lock the Mac down, and keep watching."""
+"""cloakwatch: check your apps, AI agents and home network, lock the Mac down, and keep watching."""
 import argparse
 import json
 import os
@@ -9,11 +9,12 @@ import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 
-from . import __version__, detect, home, system
+from . import __version__, agents, detect, home, page, system, tools
 
 HOME = os.environ.get("CLOAKWATCH_HOME") or os.path.expanduser("~/.cloakwatch")
 STATE = os.path.join(HOME, "state.json")
 REPORT = os.path.join(HOME, "report.md")
+PAGE = os.path.join(HOME, "report.html")
 LABEL = "dev.cloakwatch.watch"
 AGENT = os.path.expanduser("~/Library/LaunchAgents/%s.plist" % LABEL)
 SOCKETFILTER = "/usr/libexec/ApplicationFirewall/socketfilterfw"
@@ -41,6 +42,9 @@ def save(path, text):
 def fingerprint(app):
     """Cheap change check, so the watcher only rescans apps that were updated."""
     parts = [detect.app_info(app)["version"]]
+    if not app.endswith(".app"):
+        st = os.stat(detect.program_root(app))
+        return "%s|%d:%d" % (parts[0], st.st_size, st.st_mtime_ns)
     for rel in ("Contents/Info.plist", "Contents/Resources/app.asar", "Contents/_CodeSignature/CodeResources"):
         try:
             st = os.stat(os.path.join(app, rel))
@@ -71,7 +75,7 @@ def grade(r):
     return "ok"
 
 
-def build_report(apps, startup, conns, prot, expo, changes):
+def build_report(apps, startup, conns, prot, expo, changes, agent=None):
     bad = [a for a in apps if grade(a) == "bad"]
     unsure = [a for a in apps if grade(a) == "unsure"]
     odd_start = [s for s in startup if s["reasons"]]
@@ -81,6 +85,7 @@ def build_report(apps, startup, conns, prot, expo, changes):
            "**%d apps checked: %d contain files you cannot inspect, %d unclear.** %d startup items and %d connected programs need a "
            "look. %d protections are off." % (len(apps), len(bad), len(unsure), len(odd_start), len(odd_conn), len(off)),
            ""]
+    out += agents.report(agent) if agent else []
     if bad or unsure:
         out += ["## Apps to look at", ""]
     for a in bad + unsure:
@@ -132,6 +137,7 @@ def build_report(apps, startup, conns, prot, expo, changes):
             "- What a locked file does, or whether it ever ran or sent anything.",
             "- Payloads that are not encrypted, are scrambled to look like ordinary data, or are downloaded later.",
             "- Files over 64 MB past their first 64 MB, and short-lived connections.",
+            "- What an AI agent does while it works, or settings kept inside a single project folder.",
             "- A clean result is not a guarantee. This does not replace updates or antivirus."]
     return "\n".join(out) + "\n"
 
@@ -149,12 +155,12 @@ def describe_changes(old, new):
 
 def cmd_scan(args):
     state = load_state()
-    paths = [os.path.abspath(p) for p in args.app] if args.app else detect.find_apps()
-    missing = [p for p in paths if not os.path.isdir(p)]
+    paths = [os.path.abspath(p) for p in args.app] if args.app else detect.find_apps() + agents.programs()
+    missing = [p for p in paths if not os.path.exists(p)]
     if missing:
         print("Not an app: %s" % ", ".join(missing), file=sys.stderr)
         return 2
-    print("Checking %d apps. Nothing is changed or uploaded." % len(paths), file=sys.stderr)
+    print("Checking %d apps and tools. Nothing is changed or uploaded." % len(paths), file=sys.stderr)
     apps, changes = scan_apps(paths), []
     for a in apps:
         old = state["apps"].get(a["path"])
@@ -163,16 +169,22 @@ def cmd_scan(args):
         state["apps"][a["path"]] = dict(a, fingerprint=fingerprint(a["path"]))
     startup, conns = system.startup_items(), system.connections()
     prot, expo = system.protections(), system.exposure()
-    report = build_report(apps, startup, conns, prot, expo, changes)
+    agent = None if args.app else agents.check()
+    report = build_report(apps, startup, conns, prot, expo, changes, agent)
+    risky = [f for f in agent["findings"] if f["level"] == "high"] if agent else []
+    save(PAGE, page.render(report, [
+        (len(apps), "apps and tools checked", "info"), (sum(grade(a) == "bad" for a in apps), "have files you cannot inspect", "warn"),
+        (len(risky), "risky AI agent settings", "bad"), (sum(bool(s["reasons"]) for s in startup), "startup items to look at", "warn"),
+        (sum(not p["on"] for p in prot), "protections off", "bad")]))
     save(STATE, json.dumps(dict(state, engine=__version__), indent=1))
     save(REPORT, report)
     if args.json:
         print(json.dumps({"apps": [dict(a, grade=grade(a)) for a in apps], "changes": changes, "startup": startup,
-                          "connections": conns, "protections": prot, "exposure": expo}, indent=1))
+                          "connections": conns, "protections": prot, "exposure": expo, "agents": agent}, indent=1))
     else:
         print(report)
         print("Saved to %s" % REPORT, file=sys.stderr)
-    return 3 if any(grade(a) == "bad" for a in apps) else 0  # 1 is left for crashes
+    return 3 if risky or any(grade(a) == "bad" for a in apps) else 0  # 1 is left for crashes
 
 
 def notify(text):
@@ -184,7 +196,7 @@ def cmd_daily(args):
     """The 9am check: rescan only apps that changed since last time, one at a time to stay light."""
     state = load_state()
     first = not state["apps"]
-    paths = detect.find_apps(args.app)
+    paths = detect.find_apps(args.app) + agents.programs()
     changed = [p for p in paths if state["apps"].get(p, {}).get("fingerprint") != fingerprint(p)]
     alerts = []
     for a in scan_apps(changed, progress=False, workers=1) if changed else []:
@@ -200,6 +212,10 @@ def cmd_daily(args):
         alerts += ["New startup item: `%s`%s" % (f, " (%s)" % "; ".join(r) if r else "")
                    for f, r in current.items() if f not in known]
     state["startup"] = sorted(current)
+    risky = {"%s %s (%s)" % (f["tool"], f["text"], f["file"]) for f in agents.check()["findings"] if f["level"] == "high"}
+    if state.get("agent_risks") is not None:
+        alerts += ["New AI agent risk: %s" % r for r in sorted(risky - set(state["agent_risks"]))]
+    state["agent_risks"] = sorted(risky)
     stamp = time.strftime("%Y-%m-%d %H:%M")
     state["alerts"] = (state.get("alerts", []) + [{"at": stamp, "text": t} for t in alerts])[-500:]
     state["last_tick"] = stamp
@@ -272,10 +288,17 @@ def cmd_watch(args):
     return 0
 
 
-TOOLS = {  # name: (Homebrew cask, what it does)
+TOOLS = {  # name: (key in tools.RELEASES, what it does)
     "LuLu": ("lulu", "asks before an unknown app connects out"),
     "BlockBlock": ("blockblock", "warns when something adds itself to startup"),
     "OverSight": ("oversight", "warns when the mic or camera turns on"),
+}
+
+
+REMOVE = {
+    "LuLu": "use its menu bar icon and choose Uninstall.",
+    "BlockBlock": "use its menu bar icon and choose Uninstall BlockBlock.",
+    "OverSight": "use its menu bar icon and choose Uninstall OverSight.",
 }
 
 
@@ -290,6 +313,9 @@ def plan(full):
         steps.append(("watch", "Run a light check every day at 9am, then exit"))
     if "enabled" not in system.run(SOCKETFILTER, "--getglobalstate")[1]:
         steps.append(("firewall", "Turn on the Mac firewall for incoming connections (asks for your password)"))
+    if tools.dns_services():
+        steps.append(("dns", "Block known trackers and bad sites on this Mac with AdGuard's free DNS (AdGuard will see the site "
+                             "names this Mac looks up)"))
     for name, (cask, what) in TOOLS.items():
         if installed(name) or (name == "LuLu" and system.outgoing_firewall()) or (name != "LuLu" and not full):
             continue
@@ -302,14 +328,18 @@ def do_step(key):
         return watch_on() == 0
     if key == "firewall":
         return subprocess.run(["/usr/bin/sudo", SOCKETFILTER, "--setglobalstate", "on"]).returncode == 0
-    if not shutil.which("brew"):
-        print("   Homebrew is not installed. Download it from https://objective-see.org/tools.html")
+    if key == "dns":
+        changed = tools.dns_on()
+        state = load_state()
+        state["dns_services"] = sorted(set(state.get("dns_services", [])) | set(changed))
+        save(STATE, json.dumps(dict(state, engine=__version__), indent=1))
+        return bool(changed)
+    name = next(n for n, (tool, _) in TOOLS.items() if tool == key)
+    print("   Getting %s from its maker and checking its signature..." % name)
+    if not tools.install(HOME, key):
+        print("   %s was not installed. You can get it from https://objective-see.org/tools.html" % name)
         return False
-    name = next(n for n, (cask, _) in TOOLS.items() if cask == key)
-    if subprocess.run(["brew", "install", "--cask", key]).returncode:
-        return False
-    subprocess.run(["/usr/bin/open", "-a", name])
-    print("   %s is open. It does nothing until you approve it in System Settings." % name)
+    print("   %s is open. Finish in its window; it does nothing until you approve it in System Settings." % name)
     return True
 
 
@@ -327,9 +357,10 @@ def cmd_protect(args):
     if not ask("Do all of this? You can reverse it with ./run undo", args.yes):
         print("Nothing changed.")
         return 0
-    state, failed = load_state(), []
+    failed = []
     for key, text in steps:
         if do_step(key):
+            state = load_state()
             state["protect"] = sorted(set(state.get("protect", [])) | {key})
             save(STATE, json.dumps(dict(state, engine=__version__), indent=1))  # after each step, so undo always knows
         else:
@@ -339,6 +370,38 @@ def cmd_protect(args):
     print("\nA firewall cannot separate hidden data from normal traffic when both go to the same company. "
           "For that, close the app or block it completely in LuLu.")
     return 1 if failed else 0
+
+
+def cmd_agents(args):
+    result = agents.check()
+    print(json.dumps(result, indent=1) if args.json else "\n".join(agents.report(result)))
+    return 3 if any(f["level"] == "high" for f in result["findings"]) else 0
+
+
+def cmd_malware(args):
+    if not tools.clamav():
+        if not ask("Install ClamAV, a free open source malware scanner? (150 MB, asks for your password)", args.yes):
+            print("Nothing installed, nothing scanned.")
+            return 2
+        if not tools.install(HOME, "clamav"):
+            print("ClamAV could not be installed.")
+            return 2
+    targets = [os.path.abspath(p) for p in args.path] or tools.malware_targets(args.full)
+    print("Scanning %s. This can take a while; you can keep working." % ", ".join(targets), file=sys.stderr)
+    result = tools.malware_scan(HOME, targets)
+    if not result["ok"]:
+        print("The malware scan did NOT finish: %s." % (result["why"] or "unknown error"))
+        return 2
+    print("%s files scanned, %d matched known malware." % (format(result["files"], ","), len(result["infected"])))
+    for path, name in result["infected"]:
+        print("- %s: %s" % (path, name))
+    if result["infected"]:
+        print("Nothing was deleted. Scanners can be wrong, so look each one up before you remove it.")
+    if result["unread"]:
+        print("%d files could not be read." % result["unread"])
+    if result["old_list"]:
+        print("The virus list could not be refreshed, so an older one was used.")
+    return 3 if result["infected"] else 0
 
 
 def cmd_home(args):
@@ -357,8 +420,11 @@ def cmd_start(args):
     code = cmd_scan(argparse.Namespace(app=[], json=False))
     if code not in (0, 3):
         return code
+    subprocess.run(["/usr/bin/open", PAGE])
     args.full = True  # one click means every layer
     result = cmd_protect(args)
+    if ask("\nAlso scan for known malware with ClamAV? This is slower.", args.yes):
+        cmd_malware(argparse.Namespace(path=[], full=False, yes=True))
     if ask("\nAlso check your home network for TV and Amazon trackers? Say no on work or public Wi-Fi.", args.yes):
         cmd_home(argparse.Namespace(json=False))
     return result
@@ -372,9 +438,12 @@ def cmd_undo(args):
     if "firewall" in done and ask("Turn the incoming firewall back off?", args.yes):
         subprocess.run(["/usr/bin/sudo", SOCKETFILTER, "--setglobalstate", "off"])
     for name, (cask, _) in TOOLS.items():
-        if cask in done and ask("Uninstall %s?" % name, args.yes):
-            subprocess.run(["brew", "uninstall", "--cask", cask])
-    state["protect"] = []
+        if cask in done:
+            print("To remove %s: %s" % (name, REMOVE[name]))
+    left = tools.dns_off(state.get("dns_services", [])) if "dns" in done else []
+    for name in left:
+        print("NOT UNDONE: DNS on %s. Clear it in System Settings > Network." % name)
+    state["dns_services"], state["protect"] = left, ["dns"] if left else []
     save(STATE, json.dumps(dict(state, engine=__version__), indent=1))
     return 0
 
@@ -402,6 +471,14 @@ def main(argv=None):
     s = sub.add_parser("home", help="check the home network for TV and smart speaker trackers")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_home)
+    s = sub.add_parser("agents", help="check AI coding agents: permissions, hooks, add-ons, skills")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_agents)
+    s = sub.add_parser("malware", help="scan for known malware with ClamAV; reports only")
+    s.add_argument("path", nargs="*")
+    s.add_argument("--full", action="store_true", help="scan your whole home folder")
+    s.add_argument("--yes", action="store_true", help="install ClamAV without asking if it is missing")
+    s.set_defaults(fn=cmd_malware)
     s = sub.add_parser("daily", help="quick check of what changed")
     s.add_argument("app", nargs="*")
     s.add_argument("--quiet", action="store_true")

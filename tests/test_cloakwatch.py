@@ -11,7 +11,7 @@ import zlib
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from cloakwatch import agents, cli, detect, home, page, system, tools
+from cloakwatch import agents, cli, detect, home, logs, page, system, tools
 
 
 def asar(files):
@@ -174,6 +174,24 @@ class Agents(unittest.TestCase):
         self.assertEqual(cli.grade(detect.scan_app(path)), "bad")
 
 
+class Logs(unittest.TestCase):
+    def test_unreadable_log_is_never_shown_as_clean(self):
+        with mock.patch.object(logs, "query", lambda *a: None):
+            text = "\n".join(logs.report(logs.check()))
+        self.assertEqual(text.count("Not checked"), 2)
+        self.assertNotIn("no threats", text)
+
+    def test_sensor_starts_are_counted(self):
+        rows = [{"timestamp": "2026-12-29 10:0%d:00" % i, "eventMessage": 'Active activity attributions changed to [%s]' % m}
+                for i, m in enumerate(('"mic:us.zoom.xos"', '"mic:us.zoom.xos", "cam:us.zoom.xos"', "", '"mic:us.zoom.xos"'))]
+        self.assertEqual({(u["used"], u["times"]) for u in logs.sensor_use(rows)}, {("microphone", 2), ("camera", 1)})
+
+    def test_apple_detection_is_reported(self):
+        rows = [{"eventMessage": json.dumps({"status_message": s}), "processImagePath": "/x/XProtectRemediatorPirrit"}
+                for s in ("NoThreatDetected", "ThreatRemediated")]
+        self.assertEqual([d["result"] for d in logs.apple_detections(rows)], ["ThreatRemediated"])
+
+
 class Tools(unittest.TestCase):
     def test_dns_only_touches_unset_connections_and_undo_only_ours(self):
         current, calls = {"Wi-Fi": tools.UNSET, "Ethernet": "10.0.0.2", "Work VPN": tools.UNSET}, []
@@ -206,8 +224,10 @@ class Tools(unittest.TestCase):
 
 class Watcher(unittest.TestCase):
     def setUp(self):
-        for name, value in (("programs", lambda: []), ("check", lambda: {"findings": [], "skill_files": 0, "tools": []})):
-            p = mock.patch.object(agents, name, value)
+        self.trail = {"hours": 24, "apple": [], "sensors": [], "installs": []}
+        for obj, name, value in ((agents, "programs", lambda: []), (logs, "check", lambda hours=24: self.trail),
+                                 (agents, "check", lambda: {"findings": [], "skill_files": 0, "tools": []})):
+            p = mock.patch.object(obj, name, value)
             p.start()
             self.addCleanup(p.stop)
 
@@ -232,6 +252,22 @@ class Watcher(unittest.TestCase):
             cli.save(cli.STATE, json.dumps({"engine": "0", "apps": {"x": {}}, "protect": ["watch"]}))
             self.assertEqual(cli.load_state()["apps"], {})
             self.assertEqual(cli.load_state()["protect"], ["watch"])
+
+    def test_logs_catch_what_scans_missed(self):
+        home = tempfile.mkdtemp()
+        with mock.patch.multiple(cli, HOME=home, STATE=home + "/s.json"), mock.patch.object(cli, "notify") as notify, \
+                mock.patch.object(detect, "find_apps", lambda extra=(): []), mock.patch.object(system, "startup_items", lambda: []):
+            self.assertEqual(cli.main(["daily"]), 0)
+            state = cli.load_state()
+            state["last_logs"] = 0
+            cli.save(cli.STATE, json.dumps(state))
+            self.trail["sensors"] = [{"app": "com.spy", "used": "microphone", "times": 1, "last": ""}]
+            self.assertEqual(cli.main(["daily"]), 3)
+            self.assertIn("com.spy used the microphone", notify.call_args[0][0])
+
+    def test_all_day_and_daily_schedules(self):
+        self.assertIn("WatchPaths", cli.schedule("allday"))
+        self.assertEqual(cli.schedule("daily"), {"StartCalendarInterval": {"Hour": 9, "Minute": 0}})
 
     def test_new_startup_item_alerts(self):
         home, items = tempfile.mkdtemp(), []

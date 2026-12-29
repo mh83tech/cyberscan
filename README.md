@@ -15,10 +15,14 @@ Free and open source. The checks run on your Mac and Cloakwatch never uploads yo
 ```
 ./run scan       # full check; changes nothing
 ./run agents     # check Claude Code, Codex, Cursor and other AI agents; changes nothing
+./run logs       # look back 24 hours: mic, camera and screen use, Apple malware results, installs
 ./run malware    # scan for known malware with ClamAV; reports only
 ./run home       # check your home network for TV, Roku and Amazon trackers; changes nothing
 ./run daily      # quick check of what changed since last time
 ./run protect    # daily check, Mac firewall, tracker-blocking DNS and LuLu, after one yes (--full adds BlockBlock and OverSight)
+./run watch daily   # check every day at 9am
+./run watch allday  # check every hour and whenever an app or startup item changes
+./run watch         # is it on, did it miss a check, recent alerts
 ./run undo       # reverse what protect did
 ```
 
@@ -36,7 +40,8 @@ Needs macOS and Python 3.9 or newer (part of Apple's free command line tools).
 | **Malware** | Runs [ClamAV](https://www.clamav.net), a free open source scanner, when you ask. It never deletes anything. |
 | **Home** | Lists devices on your network, tests whether known Samsung, LG, Vizio, Roku and Amazon tracker addresses are open, and gives the exact steps to block them. |
 | **Protect** | Turns on the Mac firewall, sets this Mac to AdGuard's free tracker-blocking DNS (only if you have no custom DNS), and installs [LuLu](https://objective-see.org/products/lulu.html), which asks before an unknown app connects out. Optional: [BlockBlock](https://objective-see.org/products/blockblock.html) for startup items and [OverSight](https://objective-see.org/products/oversight.html) for the mic and camera. |
-| **Watch** | Once a day at 9am, rechecks only the apps that changed, sends a notification if something new is hidden, then exits. Cloakwatch does not stay running. |
+| **Logs** | Looks back through the Mac's own logs for what a scan can miss: which apps used the mic, camera or screen, what Apple's malware scanner reported, and what was installed. Needs an admin account; if it cannot look, it says so. |
+| **Watch** | Daily at 9am, or all day (hourly, and when an app or startup item changes). Rechecks only what changed, notifies you, then exits. After a gap it looks back over the missed time, up to a week. |
 
 ## Does it work?
 

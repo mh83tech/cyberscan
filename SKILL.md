@@ -7,6 +7,8 @@ description: Check a Mac, its AI coding agents (Claude Code, Codex, Cursor) and 
 
 **Daily check (for a 9am schedule):** run `./run daily --quiet`. It rescans only apps that changed. Exit 0 means nothing new: stay silent. Exit 3 means something new: tell the person what changed in plain words. Anything else is a failure: say the check did not run. If `./run watch` says the built-in 9am check is on, do not schedule a second one.
 
+**Log check:** `./run logs` looks back 24 hours (`--hours` up to 168). Exit 2 means some logs could not be read: say so, never call it clean.
+
 **Agent check:** run `./run agents`. Exit 3 means a risky setting was found. You may be one of the agents being checked: report findings about yourself plainly and never edit your own settings, hooks or permissions to clear one.
 
 **Malware scan:** `./run malware` only after a yes; installing ClamAV needs the person's password. Exit 3 means a match, 2 means it did not finish. Never delete a match.

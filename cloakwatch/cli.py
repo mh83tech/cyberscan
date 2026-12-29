@@ -9,7 +9,7 @@ import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 
-from . import __version__, agents, detect, home, page, system, tools
+from . import __version__, agents, detect, home, logs, page, system, tools
 
 HOME = os.environ.get("CLOAKWATCH_HOME") or os.path.expanduser("~/.cloakwatch")
 STATE = os.path.join(HOME, "state.json")
@@ -77,7 +77,7 @@ def grade(r):
     return "ok"
 
 
-def build_report(apps, startup, conns, prot, expo, changes, agent=None):
+def build_report(apps, startup, conns, prot, expo, changes, agent=None, trail=None):
     bad = [a for a in apps if grade(a) == "bad"]
     unsure = [a for a in apps if grade(a) == "unsure"]
     odd_start = [s for s in startup if s["reasons"]]
@@ -88,6 +88,7 @@ def build_report(apps, startup, conns, prot, expo, changes, agent=None):
            "look. %d protections are off." % (len(apps), len(bad), len(unsure), len(odd_start), len(odd_conn), len(off)),
            ""]
     out += agents.report(agent) if agent else []
+    out += logs.report(trail) if trail else []
     if bad or unsure:
         out += ["## Apps to look at", ""]
     for a in bad + unsure:
@@ -186,7 +187,8 @@ def cmd_scan(args):
     startup, conns = system.startup_items(), system.connections()
     prot, expo = system.protections(), system.exposure()
     agent = None if args.app else agents.check()
-    report = build_report(apps, startup, conns, prot, expo, changes, agent)
+    trail = None if args.app else logs.check()
+    report = build_report(apps, startup, conns, prot, expo, changes, agent, trail)
     risky = [f for f in agent["findings"] if f["level"] == "high"] if agent else []
     save(PAGE, page.render(report, [
         (len(apps), "apps and tools checked", "info"), (sum(grade(a) == "bad" for a in apps), "have files you cannot inspect", "warn"),
@@ -196,7 +198,7 @@ def cmd_scan(args):
     save(REPORT, report)
     if args.json:
         print(json.dumps({"apps": [dict(a, grade=grade(a)) for a in apps], "changes": changes, "startup": startup,
-                          "connections": conns, "protections": prot, "exposure": expo, "agents": agent}, indent=1))
+                          "connections": conns, "protections": prot, "exposure": expo, "agents": agent, "logs": trail}, indent=1))
     else:
         print(report)
         print("Saved to %s" % REPORT, file=sys.stderr)
@@ -212,6 +214,8 @@ def cmd_daily(args):
     """The 9am check: rescan only apps that changed since last time, one at a time to stay light."""
     state = load_state()
     first = not state["apps"]
+    now = time.time()
+    gap = now - state.get("last_run", now)
     paths = detect.find_apps(args.app) + agents.programs()
     changed = [p for p in paths if state["apps"].get(p, {}).get("fingerprint") != fingerprint(p)]
     alerts = []
@@ -232,6 +236,18 @@ def cmd_daily(args):
     if state.get("agent_risks") is not None:
         alerts += ["New AI agent risk: %s" % r for r in sorted(risky - set(state["agent_risks"]))]
     state["agent_risks"] = sorted(risky)
+    if now - state.get("last_logs", 0) > 20 * 3600:  # logs once a day; after a gap, look back over all of it, up to a week
+        trail = logs.check(min(168, max(24, int(gap // 3600) + 1)))
+        known_sensors = state.get("sensors")
+        seen = {"%s used the %s" % (s["app"], s["used"]) for s in trail["sensors"] or []}
+        if known_sensors is not None:
+            alerts += ["First time seen: %s" % s for s in sorted(seen - set(known_sensors))]
+        if trail["sensors"] is not None:
+            state["sensors"] = sorted(seen | set(known_sensors or []))
+        alerts += ["Apple's malware scanner reported %s (%s)" % (a["result"], a["scanner"]) for a in trail["apple"] or []]
+        state["last_logs"] = now
+        state["logs_readable"] = trail["sensors"] is not None and trail["apple"] is not None
+    state["last_run"] = now
     stamp = time.strftime("%Y-%m-%d %H:%M")
     state["alerts"] = (state.get("alerts", []) + [{"at": stamp, "text": t} for t in alerts])[-500:]
     state["last_tick"] = stamp
@@ -246,7 +262,16 @@ def cmd_daily(args):
     return 3 if alerts else 0
 
 
-def agent_plist():
+def schedule(mode):
+    """daily: 9am and at login. allday: also when an app or startup item changes, and every hour. Exits after each check."""
+    if mode != "allday":
+        return {"StartCalendarInterval": {"Hour": 9, "Minute": 0}}
+    return {"StartInterval": 3600, "ThrottleInterval": 60,
+            "WatchPaths": ["/Applications", os.path.expanduser("~/Library/LaunchAgents"), "/Library/LaunchAgents",
+                           "/Library/LaunchDaemons"]}
+
+
+def agent_plist(mode="daily"):
     """The watcher runs from its own copy, so it survives a deleted download or temporary install."""
     root = os.path.join(HOME, "app")
     shutil.rmtree(root, ignore_errors=True)
@@ -255,7 +280,7 @@ def agent_plist():
     python = "/usr/bin/python3" if system.run("/usr/bin/python3", "-V")[0] == 0 else sys.executable
     return {"Label": LABEL, "ProgramArguments": [python, "-m", "cloakwatch", "daily"],
             "EnvironmentVariables": {"PYTHONPATH": root}, "RunAtLoad": True,
-            "StartCalendarInterval": {"Hour": 9, "Minute": 0},
+            **schedule(mode),
             "ProcessType": "Background", "LowPriorityIO": True, "Nice": 10,
             "StandardErrorPath": os.path.join(HOME, "watch.log")}
 
@@ -272,15 +297,16 @@ def ask(question, yes=False):
         return False
 
 
-def watch_on():
+def watch_on(mode="daily"):
     os.makedirs(HOME, mode=0o700, exist_ok=True)
     os.makedirs(os.path.dirname(AGENT), exist_ok=True)
     with open(AGENT, "wb") as f:
-        plistlib.dump(agent_plist(), f)
+        plistlib.dump(agent_plist(mode), f)
     domain = "gui/%d" % os.getuid()
     system.run("/bin/launchctl", "bootout", "%s/%s" % (domain, LABEL))
     code, out = system.run("/bin/launchctl", "bootstrap", domain, AGENT)
-    print("Daily check is on: 9am, and when you log in. It exits when done." if code == 0 else "Could not start: " + out)
+    when = ("every hour, and whenever an app or startup item changes" if mode == "allday" else "every day at 9am, and when you log in")
+    print("Watching: %s. It exits after each check." % when if code == 0 else "Could not start: " + out)
     return code
 
 
@@ -293,12 +319,21 @@ def watch_off():
 
 
 def cmd_watch(args):
-    if args.action == "on":
-        return watch_on()
+    if args.action in ("on", "daily", "allday"):
+        return watch_on("allday" if args.action == "allday" else "daily")
     if args.action == "off":
         return watch_off()
     state = load_state()
-    print("Watcher: %s. Last check: %s." % ("on" if os.path.exists(AGENT) else "off", state.get("last_tick", "never")))
+    mode = "off"
+    if os.path.exists(AGENT):
+        with open(AGENT, "rb") as f:
+            mode = "all day" if "StartInterval" in plistlib.load(f) else "daily at 9am"
+    print("Watcher: %s. Last check: %s." % (mode, state.get("last_tick", "never")))
+    limit = {"all day": 3, "daily at 9am": 26}.get(mode)
+    if limit and time.time() - state.get("last_run", 0) > limit * 3600:
+        print("MISSED: no check has finished in over %d hours. Was the Mac off or asleep? See %s" % (limit, os.path.join(HOME, "watch.log")))
+    if state.get("logs_readable") is False:
+        print("The Mac's logs could not be read, so mic, camera and Apple malware history are NOT covered. This needs an admin account.")
     for a in state.get("alerts", [])[-20:]:
         print("- %s %s" % (a["at"], a["text"]))
     return 0
@@ -394,6 +429,13 @@ def cmd_agents(args):
     return 3 if any(f["level"] == "high" for f in result["findings"]) else 0
 
 
+def cmd_logs(args):
+    print("Reading this Mac's logs. Nothing is changed or uploaded.", file=sys.stderr)
+    result = logs.check(max(1, min(168, args.hours)))
+    print(json.dumps(result, indent=1) if args.json else "\n".join(logs.report(result)))
+    return 3 if result["apple"] else 2 if result["apple"] is None or result["sensors"] is None else 0
+
+
 def cmd_malware(args):
     if not tools.clamav():
         if not ask("Install ClamAV, a free open source malware scanner? (150 MB, asks for your password)", args.yes):
@@ -478,8 +520,8 @@ def main(argv=None):
         s.add_argument("--full", action="store_true", help="also install BlockBlock and OverSight")
         s.add_argument("--yes", action="store_true", help="skip the question")
         s.set_defaults(fn=fn)
-    s = sub.add_parser("watch", help="turn the 9am check on or off, or list recent alerts")
-    s.add_argument("action", nargs="?", choices=["on", "off", "status"], default="status")
+    s = sub.add_parser("watch", help="daily (9am), allday (hourly and on changes), off, or status with recent alerts")
+    s.add_argument("action", nargs="?", choices=["on", "daily", "allday", "off", "status"], default="status")
     s.set_defaults(fn=cmd_watch)
     s = sub.add_parser("undo", help="reverse what protect did")
     s.add_argument("--yes", action="store_true")
@@ -490,6 +532,10 @@ def main(argv=None):
     s = sub.add_parser("agents", help="check AI coding agents: permissions, hooks, add-ons, skills")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_agents)
+    s = sub.add_parser("logs", help="look back for mic, camera, malware and install history (admin account)")
+    s.add_argument("--hours", type=int, default=24)
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_logs)
     s = sub.add_parser("malware", help="scan for known malware with ClamAV; reports only")
     s.add_argument("path", nargs="*")
     s.add_argument("--full", action="store_true", help="scan your whole home folder")

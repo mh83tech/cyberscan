@@ -129,6 +129,14 @@ def protections():
     return [{"name": n, "on": on, "fix": fix} for n, on, fix in checks]
 
 
+def other_security():
+    """Security products already here. Cloakwatch does not replace them."""
+    _, out = run("/usr/bin/systemextensionsctl", "list")
+    names = {"CrowdStrike Falcon": "com.crowdstrike", "SentinelOne": "com.sentinelone", "Microsoft Defender": "com.microsoft.wdav",
+             "Jamf Protect": "com.jamf.protect", "BlockBlock": "com.objective-see.blockblock"}
+    return [n for n, key in names.items() if key in out.lower()]
+
+
 def outgoing_firewall():
     for name in ("LuLu", "Little Snitch", "Wiretap", "Radio Silence", "Vallum"):
         if os.path.isdir("/Applications/%s.app" % name):

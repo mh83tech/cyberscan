@@ -108,13 +108,13 @@ class Watcher(unittest.TestCase):
         with mock.patch.multiple(cli, HOME=home, STATE=home + "/s.json"), \
                 mock.patch.object(detect, "find_apps", lambda extra=(): [app]), \
                 mock.patch.object(system, "startup_items", lambda: []), mock.patch.object(cli, "notify") as notify:
-            cli.main(["tick"])
+            cli.main(["daily"])
             self.assertEqual(notify.call_count, 0)
             make_app(folder, "1.1", {"blob.dat": SECRET, "main.js": CODE})
-            cli.main(["tick"])
+            cli.main(["daily"])
             self.assertEqual(notify.call_count, 1)
             self.assertIn("new locked file", notify.call_args[0][0])
-            cli.main(["tick"])
+            cli.main(["daily"])
             self.assertEqual(notify.call_count, 1)
 
     def test_results_from_another_version_are_not_compared(self):
@@ -129,9 +129,9 @@ class Watcher(unittest.TestCase):
         with mock.patch.multiple(cli, HOME=home, STATE=home + "/s.json"), \
                 mock.patch.object(detect, "find_apps", lambda extra=(): []), \
                 mock.patch.object(system, "startup_items", lambda: items), mock.patch.object(cli, "notify") as notify:
-            cli.main(["tick"])
+            cli.main(["daily"])
             items.append({"file": "/x.plist", "reasons": ["runs from a temporary or shared folder"]})
-            cli.main(["tick"])
+            cli.main(["daily"])
             self.assertEqual(notify.call_count, 1)
 
 
@@ -145,6 +145,22 @@ class Safety(unittest.TestCase):
             cli.main(["protect"])
             on.assert_not_called()
             run.assert_not_called()
+
+    def test_failed_step_is_reported_and_not_recorded(self):
+        home = tempfile.mkdtemp()
+        with mock.patch.multiple(cli, HOME=home, STATE=home + "/s.json", plan=lambda full: [("watch", "a"), ("lulu", "b")],
+                                 do_step=lambda key: key == "watch"), mock.patch.object(system, "other_security", lambda: []):
+            self.assertEqual(cli.main(["protect", "--yes"]), 1)
+            self.assertEqual(cli.load_state()["protect"], ["watch"])
+
+    def test_first_daily_run_is_a_silent_baseline(self):
+        folder, home = tempfile.mkdtemp(), tempfile.mkdtemp()
+        app = make_app(folder, "1.0", {"blob.dat": SECRET, "main.js": CODE})
+        with mock.patch.multiple(cli, HOME=home, STATE=home + "/s.json"), \
+                mock.patch.object(detect, "find_apps", lambda extra=(): [app]), \
+                mock.patch.object(system, "startup_items", lambda: []), mock.patch.object(cli, "notify") as notify:
+            self.assertEqual(cli.main(["daily"]), 0)
+            notify.assert_not_called()
 
     def test_unreadable_program_does_not_crash(self):
         with mock.patch("builtins.open", side_effect=PermissionError):

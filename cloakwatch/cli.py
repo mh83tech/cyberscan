@@ -50,9 +50,9 @@ def fingerprint(app):
     return "|".join(parts)
 
 
-def scan_apps(paths, progress=True):
+def scan_apps(paths, progress=True, workers=None):
     results = []
-    with ProcessPoolExecutor(max(1, min(4, (os.cpu_count() or 2) // 2))) as pool:
+    with ProcessPoolExecutor(workers or max(1, min(4, (os.cpu_count() or 2) // 2))) as pool:
         for i, r in enumerate(pool.map(detect.scan_app, paths), 1):
             results.append(r)
             if progress:
@@ -180,17 +180,18 @@ def notify(text):
     subprocess.run(["/usr/bin/osascript", "-e", script, text[:200]], capture_output=True)
 
 
-def cmd_tick(args):
-    """One pass of the watcher: rescan only apps that changed since last time."""
+def cmd_daily(args):
+    """The 9am check: rescan only apps that changed since last time, one at a time to stay light."""
     state = load_state()
+    first = not state["apps"]
     paths = detect.find_apps(args.app)
     changed = [p for p in paths if state["apps"].get(p, {}).get("fingerprint") != fingerprint(p)]
     alerts = []
-    for a in scan_apps(changed, progress=False) if changed else []:
+    for a in scan_apps(changed, progress=False, workers=1) if changed else []:
         old = state["apps"].get(a["path"])
         if old:
             alerts += describe_changes(old, a)
-        elif grade(a) == "bad":
+        elif grade(a) == "bad" and not first:
             alerts.append("**%s %s**: new app with a hidden locked file" % (a["name"], a["version"]))
         state["apps"][a["path"]] = dict(a, fingerprint=fingerprint(a["path"]))
     known = state.get("startup")
@@ -207,7 +208,10 @@ def cmd_tick(args):
         print(text)
         if not args.quiet:
             notify(text.replace("*", "").replace("`", ""))
-    return 0
+    if not alerts:
+        print("%s %d apps, %d rescanned." % ("First run, starting point saved." if first else "Nothing new.", len(paths),
+                                             len(changed)))
+    return 3 if alerts else 0
 
 
 def agent_plist():
@@ -217,10 +221,9 @@ def agent_plist():
     shutil.copytree(os.path.dirname(os.path.abspath(__file__)), os.path.join(root, "cloakwatch"),
                     ignore=shutil.ignore_patterns("__pycache__"))
     python = "/usr/bin/python3" if system.run("/usr/bin/python3", "-V")[0] == 0 else sys.executable
-    return {"Label": LABEL, "ProgramArguments": [python, "-m", "cloakwatch", "tick"],
-            "EnvironmentVariables": {"PYTHONPATH": root}, "RunAtLoad": True, "StartInterval": 900,
-            "WatchPaths": ["/Applications", os.path.expanduser("~/Library/LaunchAgents"), "/Library/LaunchAgents",
-                           "/Library/LaunchDaemons"],
+    return {"Label": LABEL, "ProgramArguments": [python, "-m", "cloakwatch", "daily"],
+            "EnvironmentVariables": {"PYTHONPATH": root}, "RunAtLoad": True,
+            "StartCalendarInterval": {"Hour": 9, "Minute": 0},
             "ProcessType": "Background", "LowPriorityIO": True, "Nice": 10,
             "StandardErrorPath": os.path.join(HOME, "watch.log")}
 
@@ -230,7 +233,11 @@ def ask(question, yes=False):
         return True
     if not sys.stdin.isatty():
         return False
-    return input(question + " [y/N] ").strip().lower() in ("y", "yes")
+    try:
+        return input(question + " [y/N] ").strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):  # closed window or Ctrl-C means no
+        print()
+        return False
 
 
 def watch_on():
@@ -241,7 +248,7 @@ def watch_on():
     domain = "gui/%d" % os.getuid()
     system.run("/bin/launchctl", "bootout", "%s/%s" % (domain, LABEL))
     code, out = system.run("/bin/launchctl", "bootstrap", domain, AGENT)
-    print("Watching. It checks every 15 minutes and whenever an app is added." if code == 0 else "Could not start: " + out)
+    print("Daily check is on: 9am, and when you log in. It exits when done." if code == 0 else "Could not start: " + out)
     return code
 
 
@@ -265,33 +272,82 @@ def cmd_watch(args):
     return 0
 
 
-def cmd_protect(args):
-    print("Each step asks first. Undo everything with: ./run undo\n")
-    state = load_state()
-    done = state.setdefault("protect", [])
-    if ask("1. Keep watching for hidden payloads after app updates?", args.yes) and watch_on() == 0:
-        done.append("watch")
+TOOLS = {  # name: (Homebrew cask, what it does)
+    "LuLu": ("lulu", "asks before an unknown app connects out"),
+    "BlockBlock": ("blockblock", "warns when something adds itself to startup"),
+    "OverSight": ("oversight", "warns when the mic or camera turns on"),
+}
+
+
+def installed(name):
+    return any(os.path.isdir(d + "/%s.app" % name) for d in ("/Applications", os.path.expanduser("~/Applications")))
+
+
+def plan(full):
+    """Steps still needed on this Mac, as (key, description)."""
+    steps = []
+    if not os.path.exists(AGENT):
+        steps.append(("watch", "Run a light check every day at 9am, then exit"))
     if "enabled" not in system.run(SOCKETFILTER, "--getglobalstate")[1]:
-        if ask("2. Turn on the Mac firewall for incoming connections? (asks for your password)", args.yes):
-            if subprocess.run(["/usr/bin/sudo", SOCKETFILTER, "--setglobalstate", "on"]).returncode == 0:
-                done.append("firewall")
-    else:
-        print("2. Incoming firewall is already on.")
-    present = system.outgoing_firewall()
-    if present:
-        print("3. Outgoing firewall already installed: %s." % present)
-    elif not shutil.which("brew"):
-        print("3. Get LuLu, a free outgoing firewall: https://objective-see.org/products/lulu.html")
-    elif ask("3. Install LuLu, a free open source firewall that asks before an app connects out?", args.yes):
-        if subprocess.run(["brew", "install", "--cask", "lulu"]).returncode == 0:
-            done.append("lulu")
-            subprocess.run(["/usr/bin/open", "-a", "LuLu"])
-            print("   LuLu is open. Approve it in System Settings; it blocks nothing until you do.")
-    state["protect"] = sorted(set(done))
-    save(STATE, json.dumps(dict(state, engine=__version__), indent=1))
+        steps.append(("firewall", "Turn on the Mac firewall for incoming connections (asks for your password)"))
+    for name, (cask, what) in TOOLS.items():
+        if installed(name) or (name == "LuLu" and system.outgoing_firewall()) or (name != "LuLu" and not full):
+            continue
+        steps.append((cask, "Install %s, free and open source: %s" % (name, what)))
+    return steps
+
+
+def do_step(key):
+    if key == "watch":
+        return watch_on() == 0
+    if key == "firewall":
+        return subprocess.run(["/usr/bin/sudo", SOCKETFILTER, "--setglobalstate", "on"]).returncode == 0
+    if not shutil.which("brew"):
+        print("   Homebrew is not installed. Download it from https://objective-see.org/tools.html")
+        return False
+    name = next(n for n, (cask, _) in TOOLS.items() if cask == key)
+    if subprocess.run(["brew", "install", "--cask", key]).returncode:
+        return False
+    subprocess.run(["/usr/bin/open", "-a", name])
+    print("   %s is open. It does nothing until you approve it in System Settings." % name)
+    return True
+
+
+def cmd_protect(args):
+    others = system.other_security()
+    if others:
+        print("Already here: %s. Keep it. Cloakwatch does not replace it." % ", ".join(others))
+    steps = plan(args.full)
+    if not steps:
+        print("Everything is already set up.")
+        return 0
+    print("This will:")
+    for i, (_, text) in enumerate(steps, 1):
+        print("  %d. %s" % (i, text))
+    if not ask("Do all of this? You can reverse it with ./run undo", args.yes):
+        print("Nothing changed.")
+        return 0
+    state, failed = load_state(), []
+    for key, text in steps:
+        if do_step(key):
+            state["protect"] = sorted(set(state.get("protect", [])) | {key})
+            save(STATE, json.dumps(dict(state, engine=__version__), indent=1))  # after each step, so undo always knows
+        else:
+            failed.append(text)
+    for text in failed:
+        print("NOT DONE: %s" % text)
     print("\nA firewall cannot separate hidden data from normal traffic when both go to the same company. "
           "For that, close the app or block it completely in LuLu.")
-    return 0
+    return 1 if failed else 0
+
+
+def cmd_start(args):
+    """The one step for people: scan, show the report, then offer the lockdown behind a single question."""
+    code = cmd_scan(argparse.Namespace(app=[], json=False))
+    if code not in (0, 3):
+        return code
+    args.full = True  # one click means every layer
+    return cmd_protect(args)
 
 
 def cmd_undo(args):
@@ -301,8 +357,9 @@ def cmd_undo(args):
         watch_off()
     if "firewall" in done and ask("Turn the incoming firewall back off?", args.yes):
         subprocess.run(["/usr/bin/sudo", SOCKETFILTER, "--setglobalstate", "off"])
-    if "lulu" in done and ask("Uninstall LuLu?", args.yes):
-        subprocess.run(["brew", "uninstall", "--cask", "lulu"])
+    for name, (cask, _) in TOOLS.items():
+        if cask in done and ask("Uninstall %s?" % name, args.yes):
+            subprocess.run(["brew", "uninstall", "--cask", cask])
     state["protect"] = []
     save(STATE, json.dumps(dict(state, engine=__version__), indent=1))
     return 0
@@ -316,22 +373,25 @@ def main(argv=None):
     s.add_argument("app", nargs="*", help="only these .app folders")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_scan)
-    s = sub.add_parser("protect", help="lock down, asking before each step")
-    s.add_argument("--yes", action="store_true", help="agree to every step")
-    s.set_defaults(fn=cmd_protect)
-    s = sub.add_parser("watch", help="background watcher")
+    for name, fn, text in (("start", cmd_start, "scan, then lock down after one yes"),
+                           ("protect", cmd_protect, "lock down after one yes")):
+        s = sub.add_parser(name, help=text)
+        s.add_argument("--full", action="store_true", help="also install BlockBlock and OverSight")
+        s.add_argument("--yes", action="store_true", help="skip the question")
+        s.set_defaults(fn=fn)
+    s = sub.add_parser("watch", help="turn the 9am check on or off, or list recent alerts")
     s.add_argument("action", nargs="?", choices=["on", "off", "status"], default="status")
     s.set_defaults(fn=cmd_watch)
     s = sub.add_parser("undo", help="reverse what protect did")
     s.add_argument("--yes", action="store_true")
     s.set_defaults(fn=cmd_undo)
-    s = sub.add_parser("tick", help="one watcher pass (used by the watcher)")
+    s = sub.add_parser("daily", help="quick check of what changed")
     s.add_argument("app", nargs="*")
     s.add_argument("--quiet", action="store_true")
-    s.set_defaults(fn=cmd_tick)
+    s.set_defaults(fn=cmd_daily)
     args = p.parse_args(argv)
     if sys.platform != "darwin":
-        print("Cloakwatch 0.1 supports macOS only.", file=sys.stderr)
+        print("Cloakwatch supports macOS only.", file=sys.stderr)
         return 2
     if not args.cmd:
         args = p.parse_args(["scan"])

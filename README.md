@@ -13,6 +13,7 @@ Free and open source. The checks run on your Mac and Cloakwatch never uploads yo
 **One click:** open the app and press **Sweep**. **Check Claude** and **Check AI agents** are quicker checks. Every finding says what it is, what to do, and has buttons: quit an app, move it to the Trash, turn off a startup item, fix an agent setting, or ignore it. Each change asks first, and History can undo most of them.
 
 ```
+./run agent      # for your AI agent: what is running, what is fishy, what can be removed
 ./run sweep      # full check with a web report (add: agents, claude, --open, --json)
 ./run act ID quit   # do one thing to one finding, after a yes
 ./run undo N     # reverse that change

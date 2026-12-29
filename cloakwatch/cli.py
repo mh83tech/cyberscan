@@ -507,6 +507,14 @@ def cmd_sweep(args):
     return 3 if any(f["level"] != "info" and not f["ignored"] and not f.get("done") for f in result["findings"]) else 0
 
 
+def cmd_agent(args):
+    from . import brief
+    print("Checking. Nothing is changed or uploaded.", file=sys.stderr)
+    data = brief.build(args.scope)
+    print(json.dumps(data, indent=1) if args.json else brief.as_text(data))
+    return 3 if data["fishy"] else 0
+
+
 def cmd_act(args):
     from . import actions, api
     found = next((f for f in api.read(api.LAST, {"findings": []})["findings"] if f["id"] == args.id), None)
@@ -572,6 +580,10 @@ def main(argv=None):
     s.add_argument("--json", action="store_true")
     s.add_argument("--open", action="store_true", help="open the report in your browser")
     s.set_defaults(fn=cmd_sweep)
+    s = sub.add_parser("agent", help="one command for an AI agent: what is running, what is fishy, what can be removed")
+    s.add_argument("scope", nargs="?", choices=["full", "agents", "claude"], default="full")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_agent)
     s = sub.add_parser("act", help="do one thing to one item from the last sweep, after a yes")
     s.add_argument("id")
     s.add_argument("action")

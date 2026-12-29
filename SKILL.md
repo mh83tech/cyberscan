@@ -5,6 +5,8 @@ description: Check a Mac, its AI coding agents (Claude Code, Codex, Cursor) and 
 
 # Cloakwatch
 
+**Start here, one command:** `./run agent` (or `./run agent claude`, `./run agent agents`). It changes nothing and prints three parts: what is running, what looks fishy, and the exact command that would stop or remove each item. Tell the person all three in plain words, then ask which items they want handled. Run a command only after a yes to that exact item, and pass on the undo command it prints.
+
 **Daily check (for a 9am schedule):** run `./run daily --quiet`. It rescans only apps that changed. Exit 0 means nothing new: stay silent. Exit 3 means something new: tell the person what changed in plain words. Anything else is a failure: say the check did not run. If `./run watch` says the built-in 9am check is on, do not schedule a second one.
 
 **Log check:** `./run logs` looks back 24 hours (`--hours` up to 168). Exit 2 means some logs could not be read: say so, never call it clean.

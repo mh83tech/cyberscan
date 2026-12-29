@@ -25,6 +25,29 @@ const ACTIONS = {
   oversight: ["Install OverSight", "quiet", "Install OverSight?", "It warns you when the mic or camera turns on.", "Install OverSight"],
   reveal: ["Show in Finder", "quiet"], ignore: ["Ignore", "quiet"],
 };
+const POINTS = {
+  overview: ["Finds hidden files and altered apps", "Checks what your AI agents are allowed to do", "Shows how to stop or remove what you don't want"],
+  apps: ["Spots files nobody can inspect", "Checks that every maker is who they say"],
+  agents: ["Shows what each agent can do without asking", "Finds hooks, add-ons and hidden instructions"],
+  startup: ["Lists what starts without you", "Turn anything off, and back on later"],
+  protection: ["Checks the switches your Mac already has", "Adds free tools that block unknown connections"],
+  network: ["Lists the devices around you", "Tests known TV, Roku and Amazon trackers"],
+  malware: ["Uses the free ClamAV scanner", "Never deletes anything by itself"],
+  logs: ["Shows who used your mic, camera and screen", "Looks back for anything a scan missed"],
+};
+const ICONS = {
+  overview: "M12 3a9 9 0 1 0 9 9M12 12l6.500-6.500M12 7.500a4.500 4.500 0 1 0 4.500 4.500",
+  apps: "M4 4h6.500v6.500H4zM13.500 4H20v6.500h-6.500zM4 13.500h6.500V20H4zM13.500 13.500H20V20h-6.500z",
+  agents: "M5 9h14v10H5zM12 9V5M12 5h.01M9 13.500v1M15 13.500v1M2.500 13v3M21.500 13v3",
+  startup: "M12 3v8M6.500 6.500a8 8 0 1 0 11 0",
+  protection: "M12 3l7.500 3v5.500c0 4.500-3 7.800-7.500 9.500-4.500-1.700-7.500-5-7.500-9.500V6z",
+  network: "M4 11l8-7 8 7M6 9.500V20h12V9.500M9.500 15.500a3.500 3.500 0 0 1 5 0M12 18h.01",
+  malware: "M8 9a4 4 0 0 1 8 0v6a4 4 0 0 1-8 0zM8 12H3.500M20.500 12H16M8 8L5 5.500M16 8l3-2.500M8 16l-3 2.500M16 16l3 2.500",
+  logs: "M6 4h12v16H6zM9 9h6M9 12.500h6M9 16h3.500",
+  history: "M4 12a8 8 0 1 0 2.500-5.800M4 4.500v3.500h3.500M12 8v4.500l3 1.800",
+};
+const STEPS = { full: ["apps", "agents", "startup", "protection", "logs"], agents: ["apps", "agents"], claude: ["apps", "agents"] };
+const STAGE = [[/agent/i, "agents"], [/startup/i, "startup"], [/protection/i, "protection"], [/logs/i, "logs"]];
 const $ = id => document.getElementById(id);
 let state = { result: null, history: [], alerts: [], watch: "off", clamav: false }, view = "overview", open = null, busy = null, progress = null;
 
@@ -38,6 +61,18 @@ function el(tag, props = {}, ...children) {
   node.append(...children.filter(c => c !== null && c !== undefined && c !== false));
   return node;
 }
+
+const SVG = "http://www.w3.org/2000/svg";
+function svg(tag, props, ...children) {
+  const node = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(props)) node.setAttribute(k, v);
+  node.append(...children);
+  return node;
+}
+const icon = key => svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, svg("path", { d: ICONS[key] }));
+const art = key => el("div", { class: "art" }, el("img", { src: `art/${key}.webp`, alt: "" }));
+// Delay each card a little more than the one before it.
+const stagger = nodes => { nodes.forEach((n, i) => n.style.setProperty("--i", Math.min(i, 10))); return nodes; };
 
 // Requests to the engine
 let next = 1;
@@ -83,9 +118,9 @@ function ask(title, text, yes) {
 async function refresh() { state = await engine("status"); draw(); }
 async function job(cmd, args, title) {
   if (busy) return;
-  const promise = engine(cmd, args, m => { progress = { ...progress, ...m }; drawProgress(); });
-  busy = { id: promise.id, title };
-  progress = { name: "Starting", done: 0, total: 0 };
+  const promise = engine(cmd, args, m => { progress = { done: 0, total: 0, ...m, step: (STAGE.find(([test]) => m.event === "stage" && test.test(m.name)) || [])[1] || "apps" }; drawProgress(); });
+  busy = { id: promise.id, title, theme: cmd === "sweep" ? (args.scope === "full" ? "overview" : "agents") : cmd, steps: cmd === "sweep" ? STEPS[args.scope] : [] };
+  progress = { name: "Starting", done: 0, total: 0, step: "apps" };
   draw();
   try {
     const result = await promise;
@@ -141,12 +176,12 @@ function areaState(area) {
 }
 
 function drawNav() {
-  const item = (key, label, badge = "", level = "") => el("button", { on: () => go(key), ...(view === key ? { "aria-current": "page" } : {}) },
-    label, badge ? el("span", { class: `count ${level}` }, String(badge)) : null);
+  const item = (key, label, badge = "", level = "") => el("button", { on: () => go(key), disabled: Boolean(busy), ...(view === key ? { "aria-current": "page" } : {}) },
+    icon(key), el("span", {}, label), badge ? el("span", { class: `count ${level}` }, String(badge)) : null);
   $("nav").replaceChildren(item("overview", "Overview"),
     ...AREAS.map(([key, label]) => {
       const rows = live(key).filter(f => f.level !== "info");
-      return item(key, label, rows.length || "", count(rows, "fix") ? "fix" : "review");
+      return item(key, label, rows.length || "", count(rows, "fix") ? "fix" : "");
     }),
     el("div", { class: "bottom" }), item("history", "History"));
 }
@@ -166,67 +201,95 @@ function row(f) {
   return box;
 }
 
+const points = key => el("ul", { class: "points" }, ...POINTS[key].map(p => el("li", {}, p)));
+const scan = (label, on) => el("button", { class: "scan", on, disabled: changing }, label);
+const small = (label, on) => el("button", { class: "quiet", on }, label);
+const openReport = () => engine("report").catch(e => toast(e.message, { bad: true }));
+// Before the first check: big artwork, what it does, one round button.
+const landing = (key, title, text, button, ...extra) => [el("div", { class: "landing" },
+  el("div", { class: "hero" }, el("div", {}, el("h1", {}, title), el("p", {}, text), points(key), ...extra), art(key)),
+  el("div", { class: "dock" }, button))];
+const header = (key, title, text, ...buttons) => el("div", { class: "hero compact" },
+  el("div", {}, el("h1", {}, title), el("p", {}, text), el("div", { class: "row" }, ...buttons)), art(key));
+
 function overview() {
-  const rows = live(), fix = count(rows, "fix"), review = count(rows, "review"), r = state.result;
-  const title = !r ? "Find out what's running on your Mac" : fix ? `${plural(fix, "thing", "things")} to act on`
-    : review ? `${plural(review, "thing", "things")} to decide` : "Nothing needs your attention";
-  const text = !r ? "One sweep checks your apps, AI agents, startup items, protection and activity logs. Nothing is changed or uploaded."
-    : `${r.scope_name}, ${r.at}. ${plural(r.checked.length, "app or tool", "apps and tools")} checked${fix && review ? `, and ${review} more to decide` : ""}.`;
-  const small = (label, on, off) => el("button", { class: "quiet", on, disabled: Boolean(off) }, label);
+  const r = state.result, quick = [small("Check Claude", () => sweep("claude")), small("Check AI agents", () => sweep("agents"))];
+  if (!r) return landing("overview", "Find out what's running on your Mac", "One sweep checks your apps, AI agents, startup items, protection and activity logs. Nothing is changed or uploaded.",
+    scan("Scan", () => sweep("full")), el("div", { class: "row" }, ...quick));
+  const rows = live(), fix = count(rows, "fix"), review = count(rows, "review");
+  const title = fix ? `${plural(fix, "thing", "things")} to act on` : review ? `${plural(review, "thing", "things")} to decide` : "Nothing needs your attention";
+  const text = `${r.scope_name}, ${r.at}. ${plural(r.checked.length, "app or tool", "apps and tools")} checked${fix && review ? `, and ${review} more to decide` : ""}.`;
   const mode = (key, label) => el("button", { "aria-pressed": String(state.watch === key), disabled: changing, on: () => setWatch(key) }, label);
   const top = rows.filter(f => f.level !== "info").slice(0, 5);
   return [
-    el("div", { class: "hero" }, el("div", {}, el("h1", {}, title), el("p", {}, text),
-      el("div", { class: "row" }, small("Check Claude", () => sweep("claude")), small("Check AI agents", () => sweep("agents")),
-        r ? small("Open report", () => engine("report").catch(e => toast(e.message, { bad: true }))) : null)),
-    el("button", { class: "sweep", on: () => sweep("full") }, "Sweep")),
-    ...(r && r.notes.length ? [el("h2", {}, "Result"), ...r.notes.map(n => el("p", {}, n))] : []),
-    el("div", { class: "tiles" }, ...AREAS.map(([key, label]) => {
+    header("overview", title, text, el("button", { class: "solid", on: () => sweep("full") }, "Scan again"), ...quick, small("Open report", openReport)),
+    ...(r.notes.length ? [el("h2", {}, "Result"), ...r.notes.map(n => el("p", {}, n))] : []),
+    el("div", { class: "tiles" }, ...stagger(AREAS.map(([key, label]) => {
       const [level, words] = areaState(key);
-      return el("button", { class: "tile", on: () => go(key) }, el("strong", {}, label), el("span", { class: level }, words));
-    })),
+      return el("button", { class: "tile", on: () => go(key) }, el("img", { src: `art/${key}.webp`, alt: "" }), el("strong", {}, label), el("span", { class: level }, words));
+    }))),
     el("div", { class: "routine" }, el("span", {}, "Check automatically"), el("div", { class: "segment" }, mode("off", "Off"), mode("daily", "Daily at 9"), mode("allday", "All day"))),
-    ...(top.length ? [el("h2", {}, "Start here"), ...top.map(row)] : []),
+    ...(top.length ? [el("h2", {}, "Start here"), ...stagger(top.map(row))] : []),
     ...(state.alerts.length ? [el("h2", {}, "Recent alerts"), ...state.alerts.slice(0, 5).map(a => el("p", {}, `${a.at}: ${a.text.replace(/[*`]/g, "")}`))] : []),
   ];
 }
 function area(key) {
   const label = AREAS.find(a => a[0] === key)[1], checked = state.result && state.result.areas.includes(key);
-  const all = state.result ? state.result.findings.filter(f => f.area === key) : [];
-  const current = all.filter(f => !f.ignored), ignored = all.filter(f => f.ignored);
-  const run = key === "network" ? ["Check this network", () => job("network", {}, "Checking your home network")]
-    : key === "malware" ? [state.clamav ? "Scan for malware" : "Install ClamAV and scan", async () => {
-      if (state.clamav || await ask("Install ClamAV?", "It is a free, open source malware scanner from Cisco, about 150 MB. macOS will ask for your password.", "Install and scan")) job("malware", {}, "Scanning for malware");
-    }] : checked ? null : ["Sweep", () => sweep("full")];
-  return [el("h1", {}, label), el("p", {}, INTRO[key]),
-    key === "network" ? el("p", {}, "Only run this on your own network, not at work or on public Wi-Fi.") : null,
-    run ? el("div", { class: "row", style: "" }, el("button", { class: "solid", on: run[1] }, run[0])) : null,
-    el("h2", {}, checked ? (current.length ? "Found" : "Clear") : "Not checked yet"),
-    ...current.map(row),
-    checked && !current.length ? el("p", {}, "Nothing here needs a look.") : null,
-    ...(ignored.length ? [el("h2", {}, "Ignored"), ...ignored.map(row)] : [])].filter(Boolean);
+  const network = () => job("network", {}, "Checking your home network");
+  const malware = async () => {
+    if (state.clamav || await ask("Install ClamAV?", "It is a free, open source malware scanner from Cisco, about 150 MB. macOS will ask for your password.", "Install and scan")) job("malware", {}, "Scanning for malware");
+  };
+  const run = { network, malware, agents: () => sweep("agents") }[key] || (() => sweep("full"));
+  const warning = key === "network" ? " Only run this on your own network, not at work or on public Wi-Fi." : "";
+  if (!checked) return landing(key, label, INTRO[key] + warning, scan("Scan", run));
+  const all = state.result.findings.filter(f => f.area === key), current = all.filter(f => !f.ignored), ignored = all.filter(f => f.ignored);
+  return [header(key, label, INTRO[key] + warning, el("button", { class: "solid", on: run }, "Scan again")),
+    el("h2", {}, current.length ? "Found" : "Clear"),
+    ...(current.length ? stagger(current.map(row)) : [el("p", {}, "Nothing here needs a look.")]),
+    ...(ignored.length ? [el("h2", {}, "Ignored"), ...ignored.map(row)] : [])];
 }
 function history() {
   return [el("h1", {}, "History"), el("p", {}, "Every change made from this window. Most can be undone."), el("h2", {}, state.history.length ? "Changes" : "No changes yet"),
     ...state.history.map(h => el("div", { class: "member" }, el("span", {}, `${h.at}: ${h.text}`),
       h.undone ? el("span", { class: "none" }, "Undone") : el("button", { class: "quiet", disabled: changing, on: () => undoChange(h.n) }, "Undo")))];
 }
+
+function scanning() {
+  const stop = () => window.webkit.messageHandlers.engine.postMessage({ id: busy.id, cmd: "stop" });
+  return [el("div", { class: "scanning" }, art(busy.theme),
+    el("div", {}, el("h1", {}, busy.title), el("p", { id: "step" }),
+      el("div", { class: "steps" }, ...busy.steps.map(k => el("span", { "data-step": k }, AREAS.find(a => a[0] === k)[1])))),
+    el("div", { class: "meter" }, svg("svg", { viewBox: "0 0 108 108", "aria-hidden": "true" }, svg("circle", { cx: 54, cy: 54, r: 50 }), svg("circle", { cx: 54, cy: 54, r: 50, id: "ring" })),
+      el("button", { on: stop }, "Stop")))];
+}
 function drawProgress() {
-  const bar = $("bar");
-  if (!bar) return;
-  bar.style.transform = `scaleX(${progress.total ? progress.done / progress.total : 0})`;
+  const ring = $("ring");
+  if (!ring) return;
+  const at = Math.max(0, busy.steps.indexOf(progress.step)), n = busy.steps.length;
+  // Reading the apps is most of the work; the later steps share the last fifth.
+  const part = progress.event === "stage" ? (n ? 0.8 + 0.2 * at / n : 0.5) : progress.total ? 0.8 * progress.done / progress.total : 0.02;
+  ring.style.strokeDashoffset = String(314.2 * (1 - part));
   $("step").textContent = progress.event === "stage" || !progress.total ? progress.name : `${progress.done} of ${progress.total}: ${progress.name}`;
+  document.querySelectorAll("[data-step]").forEach((node, i) => { node.className = i < at ? "past" : i === at ? "now" : ""; });
+}
+
+let theme = "", scene = "";
+function paint(next) {
+  if (next === theme) return;
+  theme = next;
+  const layer = el("i", { class: `t-${next}` });
+  $("backdrop").append(layer);
+  setTimeout(() => { while (layer.previousSibling) layer.previousSibling.remove(); }, 700);
 }
 function draw() {
   drawNav();
-  if (busy) {
-    const stop = () => window.webkit.messageHandlers.engine.postMessage({ id: busy.id, cmd: "stop" });
-    $("main").replaceChildren(el("div", { class: "progress" }, el("h1", {}, busy.title), el("p", {}, "You can keep working. Nothing is changed or uploaded."),
-      el("div", { class: "bar" }, el("i", { id: "bar" })), el("p", { id: "step" }), el("button", { class: "quiet", on: stop }, "Stop")));
-    drawProgress();
-    return;
-  }
-  $("main").replaceChildren(...(view === "overview" ? overview() : view === "history" ? history() : area(view)));
+  paint(busy ? busy.theme : view);
+  // Entrance motion plays when the scene changes, not on every redraw.
+  const now = busy ? "busy" : `${view} ${state.result ? state.result.at + state.result.areas.length : ""}`;
+  $("main").className = `${busy ? "stage" : ""} ${now === scene ? "" : "enter"}`.trim();
+  scene = now;
+  $("main").replaceChildren(...(busy ? scanning() : view === "overview" ? overview() : view === "history" ? history() : area(view)));
+  if (busy) drawProgress();
 }
 draw();
 refresh().catch(e => toast(e.message, { bad: true }));

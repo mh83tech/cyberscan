@@ -12,6 +12,7 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$res/cloakwatch" "$res/app"
 cp "$root"/cloakwatch/*.py "$res/cloakwatch/"
 cp "$root"/app/index.html "$root"/app/style.css "$root"/app/app.js "$res/app/"
+cp -R "$root/app/art" "$res/app/"
 cp "$root/LICENSE" "$res/"
 for arch in arm64 x86_64; do
   swiftc -O -target "$arch-apple-macos11.0" -o "$out/window-$arch" "$root/app/main.swift"

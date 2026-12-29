@@ -11,7 +11,7 @@ import zlib
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from cloakwatch import actions, agents, api, cli, detect, findings, home, logs, report, system, tools
+from cloakwatch import actions, agents, api, brief, cli, detect, findings, home, logs, report, system, tools
 
 
 def asar(files):
@@ -387,6 +387,18 @@ class Acting(unittest.TestCase):
         for ident, action in ((row["id"], "trash_file"), ("nope", "ignore"), (row["id"], "startup_off")):
             with self.assertRaises(actions.Refused):
                 api.act(ident, action)
+
+    def test_agent_brief_offers_working_commands(self):
+        self.settings(".claude/settings.json", {"permissions": {"defaultMode": "bypassPermissions"}})
+        self.sweep_agents()
+        with mock.patch.object(api, "sweep", lambda scope, tell: api.read(api.LAST, {})), \
+                mock.patch.object(brief, "running", lambda: {"apps": [], "agents": [], "online": []}):
+            data = brief.build()
+        self.assertIn("To do:", brief.as_text(data))
+        command = data["fishy"][0]["can_do"][0]["command"].split()[1:]
+        self.assertEqual(cli.main(command), 0)
+        with open(self.home + "/.claude/settings.json") as f:
+            self.assertEqual(json.load(f)["permissions"], {})
 
     def test_protected_things_are_refused(self):
         for path in ("/System/Applications/Calculator.app", "/Applications/Safari.app", "/tmp/x.app"):

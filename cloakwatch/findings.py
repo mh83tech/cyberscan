@@ -4,7 +4,7 @@ import os
 import re
 
 AREAS = (("apps", "Apps"), ("agents", "AI agents"), ("startup", "Startup items"), ("protection", "Protection"),
-         ("network", "Home network"), ("malware", "Malware"), ("logs", "Activity logs"))
+         ("packages", "Packages"), ("network", "Home network"), ("malware", "Malware"), ("logs", "Activity logs"))
 LEVELS = ("fix", "review", "info")  # act now / decide / good to know
 AI_APPS = ("com.anthropic.", "com.openai.", "com.todesktop.230313mzl4w4u92", "com.exafunction.windsurf", "com.google.antigravity",
            "com.microsoft.VSCode", "dev.zed.", "ai.opencode.", "com.block.goose")
@@ -115,6 +115,44 @@ def from_connections(rows):
                  "Find out what started it. Developer tools are often unsigned.", "online|" + c["program"], ["reveal", "ignore"],
                  [c["program"], "Talking to " + ", ".join(c["destinations"][:4])], target={"path": c["program"]})
             for c in rows if c["reasons"]]
+
+
+def from_packages(result):
+    out, groups = [], {}
+    for h in result["hits"]:
+        if h["worst"] == "MALICIOUS":
+            out.append(make("packages", "fix", "%s %s is listed as malicious" % (h["name"], h["version"]),
+                            "This version was reported as malware on OSV.dev.",
+                            "Remove it, then change any passwords and keys this Mac had access to.",
+                            "bad|%s|%s|%s" % (h["ecosystem"], h["name"], h["version"]), ["reveal", "ignore"],
+                            ["%s %s" % (i["id"], i["summary"]) for i in h["issues"][:8]] + [h["path"]], target={"path": h["path"]}))
+        else:
+            groups.setdefault(h["owner"], []).append(h)
+    for name, hits in sorted(groups.items()):
+        serious = any(h["worst"] in ("CRITICAL", "HIGH") for h in hits)
+        own = len(hits) == 1 and hits[0]["name"].lower() == name.lower()
+        fixed = next((i["fixed"] for i in hits[0]["issues"] if i["fixed"]), None) if own else None
+        title = ("%s %s is out of date and has known security problems" % (name, hits[0]["version"]) if own else
+                 "%s %s %d packages with known security problems" % (name, "include" if name == "npx downloads" else "brings in", len(hits)))
+        todo = ("These are leftovers from npx. Run `npm cache npx rm` to clear them; npx downloads fresh copies." if name == "npx downloads" else
+                "Update %s%s, or remove it if you no longer use it." % (name, " to %s or newer" % fixed if fixed else ""))
+        rows = sorted(hits, key=lambda h: h["worst"] not in ("CRITICAL", "HIGH"))
+        out.append(make("packages", "review" if serious else "info", title,
+                        "Most of these only matter in certain setups. Updating is the simple fix.", todo,
+                        "%s|%s" % (name, ",".join("%s@%s" % (h["name"], h["version"]) for h in hits)), ["reveal", "ignore"],
+                        ["%s %s: %d known, worst is %s" % (h["name"], h["version"], len(h["issues"]), h["worst"].lower()) for h in rows[:12]]
+                        + [hits[0]["path"]], target={"path": hits[0]["path"]}))
+    out.append(make("packages", "info", "%d packages and extensions checked" % result["checked"],
+                    "Checked by name and version against OSV.dev. Packages inside single projects are not included.", "Nothing to do.", "done"))
+    return out
+
+
+def from_guard(on):
+    if on is not False:
+        return []
+    return [make("agents", "review", "Claude Code has no guard",
+                 "Nothing on this Mac asks you before it reads a saved login, runs code straight from the internet, or deletes your home folder.",
+                 "Turn on the guard. Claude Code will then stop and ask you before steps like these.", "guard", ["guard", "ignore"])]
 
 
 def from_protection(rows, tools_missing, dns_ready):

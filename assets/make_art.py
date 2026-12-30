@@ -5,7 +5,7 @@ import sys
 from PIL import Image, ImageChops, ImageMath
 
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "art")
-NAMES = ("overview", "apps", "agents", "startup", "protection", "network", "malware", "logs")
+NAMES = ("overview", "apps", "agents", "startup", "protection", "network", "malware", "logs", "packages")
 SIZE = 720
 
 

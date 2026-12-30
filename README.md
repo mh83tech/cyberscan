@@ -4,7 +4,7 @@
 
 In December 2026, Claude Desktop shipped an encrypted component that collected details about people's computers. It was found because developers took the app apart by hand. Cloakwatch looks for that kind of hidden file in every app you have, and checks again each day for apps that changed.
 
-Free and open source. The checks run on your Mac and Cloakwatch never uploads your files or results. It looks up tracker addresses for the home check and downloads tools only after you say yes.
+Free and open source. The checks run on your Mac and Cloakwatch never uploads your files or results. The packages check sends package names and versions to OSV.dev when you ask for it. The home check looks up tracker addresses. It downloads tools only after you say yes.
 
 ![How Cloakwatch works](assets/how-it-works.gif)
 
@@ -19,6 +19,8 @@ Free and open source. The checks run on your Mac and Cloakwatch never uploads yo
 ./run undo N     # reverse that change
 ./run scan       # full check; changes nothing
 ./run agents     # check Claude Code, Codex, Cursor and other AI agents; changes nothing
+./run check DIR  # look inside a skill, plugin or add-on before you install it; runs nothing
+./run packages   # known problems in developer packages and editor extensions, from OSV.dev
 ./run logs       # look back 24 hours: mic, camera and screen use, Apple malware results, installs
 ./run malware    # scan for known malware with ClamAV; reports only
 ./run home       # check your home network for TV, Roku and Amazon trackers; changes nothing
@@ -41,6 +43,10 @@ Needs macOS and Python 3.9 or newer (part of Apple's free command line tools).
 | **Scan** | Opens every app and finds files that are encrypted and unlabelled, hidden inside images or fonts, or packed into code. Also lists odd startup items, unsigned programs that are online, and protections that are off. |
 | **Show** | What any app can learn about your Mac without asking, with IDs masked. |
 | **Agents** | Checks what Claude Code, Codex, Cursor, Gemini CLI, Windsurf and VS Code may do without asking, which hooks and add-ons run beside them, whether your prompts go somewhere other than the maker, and whether skills contain hidden text or code that could take your logins. The agent programs themselves are scanned for locked files too. |
+| **Guard** | Makes Claude Code ask you before it opens a saved login, runs code straight from the internet, deletes your home folder and similar steps. It blocks sending a saved login out in one step. It works on patterns, so it catches common risks and not every one. Claude Code only for now. |
+| **Before you install** | Reads a skill, plugin or add-on folder for hidden text, compiled programs, install scripts and code that could take saved logins. |
+| **Packages** | Checks tools installed with npm, uv and pipx, and VS Code, Cursor and Windsurf extensions, against [OSV.dev](https://osv.dev). |
+| **Menu bar** | Shows what needs attention, which AI agents are running, and CPU, memory, disk and network. It measures only while it is open. |
 | **Malware** | Runs [ClamAV](https://www.clamav.net), a free open source scanner, when you ask. It never deletes anything. |
 | **Home** | Lists devices on your network, tests whether known Samsung, LG, Vizio, Roku and Amazon tracker addresses are open, and gives the exact steps to block them. |
 | **Protect** | Turns on the Mac firewall, sets this Mac to AdGuard's free tracker-blocking DNS (only if you have no custom DNS), and installs [LuLu](https://objective-see.org/products/lulu.html), which asks before an unknown app connects out. Optional: [BlockBlock](https://objective-see.org/products/blockblock.html) for startup items and [OverSight](https://objective-see.org/products/oversight.html) for the mic and camera. |

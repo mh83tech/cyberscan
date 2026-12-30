@@ -13,6 +13,12 @@ description: Check a Mac, its AI coding agents (Claude Code, Codex, Cursor) and 
 
 **Agent check:** run `./run agents`. Exit 3 means a risky setting was found. You may be one of the agents being checked: report findings about yourself plainly and never edit your own settings, hooks or permissions to clear one.
 
+**Before you install a skill, plugin or add-on:** download it to a folder without running anything in it, then run `./run check FOLDER`. Exit 3 means warning signs were found: do not install it, and tell the person what was found. Exit 2 means it was not fully checked: say so and ask. Exit 0 means no known warning signs, which is not a promise that it is safe.
+
+**Packages:** `./run packages` checks installed developer packages and editor extensions against OSV.dev. It sends their names and versions there, so ask first. Exit 3 means something needs a decision.
+
+**Guard:** the app and `./run act` can turn on a guard that makes Claude Code ask the person before risky steps. If it stops you, do not look for a way around it. Tell the person what you were trying to do. Never turn it off yourself.
+
 **Malware scan:** `./run malware` only after a yes; installing ClamAV needs the person's password. Exit 3 means a match, 2 means it did not finish. Never delete a match.
 
 **Home network check:** only on the person's own network and after they agree, run `./run home`. It looks up tracker addresses and asks devices for their names. Exit 3 means some trackers are open. Say this shows what a TV could reach, not what it sent. Never change the router yourself: walk the person through it.

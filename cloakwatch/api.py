@@ -2,11 +2,12 @@
 import json
 import os
 import signal
+import subprocess
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 
-from . import __version__, actions, agents, cli, detect, findings, home, logs, report, system, tools
+from . import __version__, actions, agents, cli, detect, findings, home, logs, packages, report, system, tools
 
 LAST = "last.json"
 SCOPES = {"full": "Full sweep", "claude": "Claude check", "agents": "AI agent check"}
@@ -80,7 +81,7 @@ def sweep(scope="full", tell=lambda e: None):
             notes.append("Claude Desktop is not installed on this Mac.")
         if not any(not a["path"].endswith(".app") for a in apps):
             notes.append("Claude Code was not found on this Mac.")
-    rows = [f for a in apps for f in findings.from_app(a)] + findings.from_agents(agent)
+    rows = [f for a in apps for f in findings.from_app(a)] + findings.from_agents(agent) + findings.from_guard(actions.guard_state(cli.HOME))
     areas = ["apps", "agents"]
     if scope == "full":
         tell({"event": "stage", "name": "Checking startup items and connections"})
@@ -92,9 +93,9 @@ def sweep(scope="full", tell=lambda e: None):
         tell({"event": "stage", "name": "Reading activity logs"})
         rows += findings.from_logs(logs.check())
         areas += ["startup", "protection", "logs"]
-        # Keep the last network and malware results: they are run separately and would otherwise vanish.
+        # Keep the last packages, network and malware results: they are run separately and would otherwise vanish.
         before = read(LAST, {})
-        for area in ("network", "malware"):
+        for area in ("packages", "network", "malware"):
             if area in before.get("areas", []):
                 areas.append(area)
                 rows += [f for f in before["findings"] if f["area"] == area]
@@ -123,6 +124,57 @@ def add_area(area, rows):
 def network(tell=lambda e: None):
     tell({"event": "stage", "name": "Checking your home network"})
     return add_area("network", findings.from_network(home.check()))
+
+
+def packages_check(tell=lambda e: None):
+    tell({"event": "stage", "name": "Checking your packages against OSV.dev"})
+    try:
+        found = packages.check()
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+        raise actions.Refused("OSV.dev could not be reached, so your packages were not checked. Try again.")
+    return add_area("packages", findings.from_packages(found))
+
+
+def glance():
+    """What the menu bar shows. Light on purpose: one process list and saved results, no scanning."""
+    result = read(LAST, None)
+    live = [f for f in result["findings"] if not f["ignored"] and not f.get("done")] if result else []
+    _, out = system.run("/bin/ps", "-axo", "pcpu=,comm=")
+    rows = [line.strip().split(None, 1) for line in out.splitlines()]
+    rows = [(float(r[0].replace(",", ".")), os.path.basename(r[1])) for r in rows if len(r) == 2]
+    names = [name for _, name in rows]
+    running = {agents.TOOLS[n]: names.count(n) for n in agents.TOOLS if n in names}
+    busy = max(rows, default=(0, ""))
+    return {"at": result and result["at"], "fix": sum(f["level"] == "fix" for f in live), "review": sum(f["level"] == "review" for f in live),
+            "top": next((f["title"] for f in live if f["level"] != "info"), None), "agents": running, "busiest": {"name": busy[1], "cpu": round(busy[0])} if busy[0] >= 20 else None, "guard": guard_status(), "watch": cli.watch_mode()}
+
+
+def guard_off():
+    entry = next((h for h in read("history.json", [])[::-1] if h["undo"]["op"] == "guard_off" and not h["undone"]), None)
+    if entry:
+        return undo(entry["n"])
+    actions.guard_off(cli.HOME)
+    return {"text": "The guard is off."}
+
+
+def check(path):
+    try:
+        found, count = agents.check_folder(path)
+    except OSError as exc:
+        raise actions.Refused("Not checked: %s" % exc)
+    levels = {f["level"] for f in found}
+    verdict = "risk" if "high" in levels else "unread" if "unread" in levels or not count else "clear"
+    return {"name": os.path.basename(path.rstrip("/")), "files": count, "verdict": verdict,
+            "found": [{"level": f["level"], "text": f["text"].replace("`", ""), "file": os.path.relpath(os.path.expanduser(f["file"]), path)} for f in found[:40]]}
+
+
+def guard_status():
+    try:
+        with open(path_of("guard.jsonl")) as f:
+            stops = [json.loads(line) for line in f.readlines()[-500:]]
+    except (OSError, ValueError):
+        stops = []
+    return {"on": actions.guard_state(cli.HOME), "stops": stops[-20:][::-1], "today": sum(s["at"].startswith(time.strftime("%Y-%m-%d")) for s in stops)}
 
 
 def malware(tell=lambda e: None):
@@ -196,7 +248,7 @@ def status():
     return {"version": __version__, "result": read(LAST, None), "watch": cli.watch_mode(), "last_check": state.get("last_tick"),
             "alerts": state.get("alerts", [])[-20:][::-1],
             "history": [{k: h[k] for k in ("n", "at", "text", "undone")} for h in read("history.json", [])[::-1][:50]],
-            "clamav": bool(tools.clamav()), "others": system.other_security()}
+            "clamav": bool(tools.clamav()), "guard": guard_status(), "others": system.other_security()}
 
 
 def watch(mode):
@@ -230,11 +282,12 @@ def serve():
         request = json.load(sys.stdin)
         args = request.get("args") or {}
         reply = {
-            "status": status, "report": open_report,
+            "status": status, "glance": glance, "report": open_report,
+            "packages": lambda: packages_check(tell),
             "sweep": lambda: sweep(args.get("scope", "full"), tell),
             "network": lambda: network(tell), "malware": lambda: malware(tell),
             "act": lambda: act(str(args["id"]), str(args["action"]), args.get("member")),
-            "undo": lambda: undo(int(args["n"])), "watch": lambda: watch(str(args["mode"])),
+            "undo": lambda: undo(int(args["n"])), "guard_off": guard_off, "check": lambda: check(str(args["path"])), "watch": lambda: watch(str(args["mode"])),
         }[request["cmd"]]()
         tell({"event": "result", "data": reply})
         return 0

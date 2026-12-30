@@ -270,10 +270,8 @@ def schedule(mode):
 
 def agent_plist(mode="daily"):
     """The watcher runs from its own copy, so it survives a deleted download or temporary install."""
-    root = os.path.join(HOME, "app")
-    shutil.rmtree(root, ignore_errors=True)
-    shutil.copytree(os.path.dirname(os.path.abspath(__file__)), os.path.join(root, "cloakwatch"),
-                    ignore=shutil.ignore_patterns("__pycache__"))
+    from . import actions
+    root = actions.install_copy(HOME)
     python = "/usr/bin/python3" if system.run("/usr/bin/python3", "-V")[0] == 0 else sys.executable
     return {"Label": LABEL, "ProgramArguments": [python, "-m", "cloakwatch", "daily"],
             "EnvironmentVariables": {"PYTHONPATH": root}, "RunAtLoad": True,
@@ -515,6 +513,34 @@ def cmd_agent(args):
     return 3 if data["fishy"] else 0
 
 
+def cmd_check(args):
+    """Look inside a skill, plugin or add-on folder before it is installed."""
+    try:
+        found, count = agents.check_folder(args.path)
+    except OSError as exc:
+        print("Not checked: %s" % exc, file=sys.stderr)
+        return 2
+    high = [f for f in found if f["level"] == "high"]
+    if args.json:
+        print(json.dumps({"files": count, "findings": found}, indent=1))
+    else:
+        print("%s: %d files read, nothing was run." % ("DO NOT INSTALL YET" if high else "Not fully checked" if any(f["level"] == "unread" for f in found)
+                                                      else "No known warning signs" if count else "Nothing readable here", count))
+        for f in found:
+            print("- [%s] %s: %s" % ({"high": "RISK", "unread": "UNREAD", "note": "note"}[f["level"]], f["file"], f["text"]))
+        print("This finds common tricks, not every one. Only install from someone you trust.")
+    return 3 if high else 2 if not count or any(f["level"] == "unread" for f in found) else 0
+
+
+def cmd_packages(args):
+    from . import api
+    print("Sending package names and versions to OSV.dev. Nothing else leaves this Mac.", file=sys.stderr)
+    result = api.packages_check()
+    rows = [f for f in result["findings"] if f["area"] == "packages" and not f["ignored"]]
+    print(json.dumps(rows, indent=1) if args.json else "\n".join("- %s. %s To do: %s" % (f["title"], f["what"], f["todo"]) for f in rows))
+    return 3 if any(f["level"] != "info" for f in rows) else 0
+
+
 def cmd_act(args):
     from . import actions, api
     found = next((f for f in api.read(api.LAST, {"findings": []})["findings"] if f["id"] == args.id), None)
@@ -584,6 +610,13 @@ def main(argv=None):
     s.add_argument("scope", nargs="?", choices=["full", "agents", "claude"], default="full")
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_agent)
+    s = sub.add_parser("check", help="look inside a skill, plugin or add-on folder before you install it; runs nothing")
+    s.add_argument("path")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_check)
+    s = sub.add_parser("packages", help="check installed packages and editor extensions against OSV.dev's list of known problems")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_packages)
     s = sub.add_parser("act", help="do one thing to one item from the last sweep, after a yes")
     s.add_argument("id")
     s.add_argument("action")

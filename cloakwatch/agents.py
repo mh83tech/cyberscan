@@ -24,6 +24,9 @@ NETWORK = re.compile(r"\bcurl\b|\bwget\b|requests\.(post|put)|urlopen|fetch\(|\b
 HIDDEN = re.compile("[\U000e0020-\U000e007e]{12,}|[\u200b\u200c\u2060\ufeff]{8,}|[\u202a-\u202e\u2066-\u2069]{2,}")
 
 
+GUARD = re.compile(r"^/usr/bin/python3 \S*/\.cloakwatch/app/cloakwatch/guard\.py$")  # our own guard, not a finding
+
+
 def redact(text):
     return SECRET.sub(lambda m: (m.group(1) or "") + "<hidden>", re.sub(r"[`\r\n]+", " ", str(text)))[:160]
 
@@ -77,7 +80,7 @@ def hooks(tool, data, where):
 
     def walk(node, event):
         if isinstance(node, dict):
-            if isinstance(node.get("command"), str):
+            if isinstance(node.get("command"), str) and not GUARD.search(node["command"]):
                 out.append(command(tool, "runs on its own at %s" % redact(event), node["command"], where,
                                    {"op": "hook", "sha": hashlib.sha256(node["command"].encode()).hexdigest()}))
             for key, value in node.items():
@@ -215,6 +218,64 @@ def check_keys(home):
     return out
 
 
+def check_text(path, text):
+    """Hidden text, code that could take saved logins, and downloads that run straight away."""
+    out = []
+    if HIDDEN.search(text):
+        out.append(finding("Skills", "high", "contains invisible text that an agent would read and you would not", path))
+    if not path.endswith((".md", ".json")) and CREDENTIALS.search(text) and NETWORK.search(text):
+        out.append(finding("Skills", "high", "mentions saved logins and also sends data to the internet", path))
+    if FETCH_RUN.search(text):
+        out.append(finding("Skills", "note", "includes a command that downloads or decodes code and runs it", path))
+    return out
+
+
+def check_folder(folder):
+    """Everything readable in one folder, before it is installed. Stricter than the sweep: nothing here is trusted yet."""
+    if not os.path.isdir(folder):
+        raise OSError("%s is not a folder" % folder)
+    out, count = [], 0
+    for base, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if d != ".git"]
+        for name in files:
+            path = os.path.join(base, name)
+            if os.path.islink(path):
+                out.append(finding("Skills", "note", "is a link to %s, which was not followed" % redact(os.readlink(path)), path))
+                continue
+            try:
+                if os.path.getsize(path) > 5 << 20:
+                    out.append(finding("Skills", "unread", "is too large to read here, so it was not checked", path))
+                    continue
+                with open(path, "rb") as f:
+                    raw = f.read()
+            except OSError:
+                out.append(finding("Skills", "unread", "could not be read, so it was not checked", path))
+                continue
+            if raw[:4] in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"):
+                out.append(finding("Skills", "high", "is a compiled program, so nobody can read what it does", path))
+                continue
+            if b"\0" in raw[:4096]:
+                continue
+            count += 1
+            text = raw.decode("utf-8", "replace")
+            for f in check_text(path, text):
+                out.append(dict(f, level="high"))
+            if name == "package.json":
+                try:
+                    scripts = json.loads(text).get("scripts") or {}
+                    ran = [k for k in ("preinstall", "install", "postinstall") if k in scripts]
+                except (ValueError, AttributeError):
+                    ran = []
+                if ran:
+                    out.append(finding("Skills", "note", "runs a script as soon as it is installed: `%s`" % redact(scripts[ran[0]]), path))
+            if name in ("hooks.json", "settings.json", "settings.local.json"):
+                try:
+                    out += hooks("Skills", json.loads(text).get("hooks"), path)
+                except (ValueError, AttributeError):
+                    out.append(finding("Skills", "unread", "is not valid, so its hooks were not checked", path))
+    return out, count
+
+
 def check_skills(home):
     """Skills are instructions an agent will follow, so look for hidden text and code that could take credentials."""
     out, count = [], 0
@@ -229,12 +290,7 @@ def check_skills(home):
                 out.append(finding("Skills", "unread", "could not be read, so it was not checked", path))
                 continue
             count += 1
-            if HIDDEN.search(text):
-                out.append(finding("Skills", "high", "contains invisible text that an agent would read and you would not", path))
-            if not path.endswith((".md", ".json")) and CREDENTIALS.search(text) and NETWORK.search(text):
-                out.append(finding("Skills", "high", "mentions saved logins and also sends data to the internet", path))
-            if FETCH_RUN.search(text):
-                out.append(finding("Skills", "note", "includes a command that downloads or decodes code and runs it", path))
+            out += check_text(path, text)
     return out, count
 
 

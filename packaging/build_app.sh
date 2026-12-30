@@ -11,11 +11,11 @@ mkdir -p "$out"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$res/cloakwatch" "$res/app"
 cp "$root"/cloakwatch/*.py "$res/cloakwatch/"
-cp "$root"/app/index.html "$root"/app/style.css "$root"/app/app.js "$res/app/"
+cp "$root"/app/index.html "$root"/app/style.css "$root"/app/app.js "$root"/app/panel.html "$root"/app/panel.css "$root"/app/panel.js "$res/app/"
 cp -R "$root/app/art" "$res/app/"
 cp "$root/LICENSE" "$res/"
 for arch in arm64 x86_64; do
-  swiftc -O -target "$arch-apple-macos11.0" -o "$out/window-$arch" "$root/app/main.swift"
+  swiftc -O -target "$arch-apple-macos11.0" -o "$out/window-$arch" "$root/app/main.swift" "$root/app/stats.swift"
 done
 lipo -create "$out/window-arm64" "$out/window-x86_64" -output "$app/Contents/MacOS/window"
 rm "$out/window-arm64" "$out/window-x86_64"

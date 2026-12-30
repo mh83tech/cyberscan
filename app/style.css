@@ -22,6 +22,7 @@ main:focus { outline: 0; }
 .t-agents { background: radial-gradient(90% 80% at 70% 18%, #b782f7 0%, #6a3bc2 45%, #29125f 100%); }
 .t-startup { background: radial-gradient(90% 80% at 70% 18%, #ffb35c 0%, #cf5b2c 45%, #571b2b 100%); }
 .t-protection { background: radial-gradient(90% 80% at 70% 18%, #3fd6c6 0%, #0f8590 45%, #08304b 100%); }
+.t-packages { background: radial-gradient(90% 80% at 70% 18%, #f2c14e 0%, #b0761d 45%, #47290f 100%); }
 .t-network { background: radial-gradient(90% 80% at 70% 18%, #7f95ff 0%, #4148c8 45%, #191a5c 100%); }
 .t-malware { background: radial-gradient(90% 80% at 70% 18%, #ff7fb4 0%, #bd2f7c 45%, #4a0f47 100%); }
 .t-logs { background: radial-gradient(90% 80% at 70% 18%, #5fd3ee 0%, #1f7fa8 45%, #0d2c4f 100%); }
@@ -51,8 +52,10 @@ p { margin: 0; color: var(--dim); max-width: 60ch; text-wrap: pretty; }
 .points { list-style: none; margin: 22px 0 0; padding: 0; display: grid; gap: 12px; }
 .points li { display: grid; grid-template-columns: 20px 1fr; gap: 10px; }
 .points li::before { content: ""; width: 9px; height: 9px; margin-top: 7px; border-radius: 50%; background: var(--glow); box-shadow: 0 0 12px var(--glow); }
-.compact { grid-template-columns: 1fr 190px; }
-.compact .art { width: 190px; }
+.compact { grid-template-columns: 1fr 200px; }
+.compact .art { width: 200px; }
+.hero .meta { margin-top: 14px; font-size: 13.5px; }
+.first { margin-top: 20px; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .hero .row { margin-top: 20px; }
 
@@ -81,6 +84,11 @@ p { margin: 0; color: var(--dim); max-width: 60ch; text-wrap: pretty; }
 .tile strong { font-weight: 600; }
 .tile span { font-size: 14px; }
 .fix { color: var(--coral); } .review { color: var(--sand); } .clear { color: var(--mint); } .none { color: var(--dim); }
+
+.card { background: var(--panel); border-radius: 13px; padding: 15px 18px; margin-top: 18px; }
+.card .member { margin-top: 10px; padding: 10px 0 0; }
+.split { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.split .level { font-weight: 600; white-space: nowrap; }
 
 .routine { display: flex; align-items: center; gap: 14px; margin-top: 22px; }
 .segment { display: flex; background: #00000030; border-radius: 10px; padding: 3px; }

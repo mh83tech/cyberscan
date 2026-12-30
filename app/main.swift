@@ -1,26 +1,30 @@
 // The window. It shows app/index.html and passes requests to the bundled Python engine, one process per request.
 import AppKit
+import ServiceManagement
 import WebKit
 
 let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Security sweep"
-let commands: Set<String> = ["status", "sweep", "network", "malware", "act", "undo", "watch", "report"]
-let stoppable: Set<String> = ["status", "sweep", "network", "malware"]
+let commands: Set<String> = ["status", "sweep", "network", "malware", "act", "undo", "watch", "report", "packages", "guard_off", "check"]
+let stoppable: Set<String> = ["status", "sweep", "network", "malware", "packages", "check", "glance"]
 
-final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate {
+final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate, NSPopoverDelegate {
     var window: NSWindow!
     var web: WKWebView!
     var jobs: [Int: (cmd: String, process: Process)] = [:]
     var stopped: Set<Int> = []
     var quitting = false
+    var item: NSStatusItem!
+    let popover = NSPopover()
+    var panel: WKWebView!
+    let stats = Stats()
+    var ticker: Timer?
+    var lastGlance = "null"
+    var nextGlance = -1
 
     func applicationDidFinishLaunching(_ note: Notification) {
         makeMenu()
         guard hasPython() else { return }
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        config.userContentController.add(self, name: "engine")
-        web = WKWebView(frame: .zero, configuration: config)
-        web.navigationDelegate = self
+        web = page("app/index.html", "engine")
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 740),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = name
@@ -30,10 +34,134 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         window.minSize = NSSize(width: 940, height: 600)
         window.contentView = web
         window.center()
-        let page = Bundle.main.resourceURL!.appendingPathComponent("app/index.html")
-        web.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
+        window.isReleasedWhenClosed = false
+        NotificationCenter.default.addObserver(self, selector: #selector(windowClosed), name: NSWindow.willCloseNotification, object: window)
+        makeStatusItem()
+        // Opened by macOS at login: stay in the menu bar.
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        if event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem { NSApp.setActivationPolicy(.accessory) } else { showWindow() }
+    }
+
+    func page(_ file: String, _ handler: String) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.userContentController.add(self, name: handler)
+        let view = WKWebView(frame: .zero, configuration: config), url = Bundle.main.resourceURL!.appendingPathComponent(file)
+        view.navigationDelegate = self
+        view.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+        return view
+    }
+
+    func showWindow() {
+        NSApp.setActivationPolicy(.regular)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    // Closing the window keeps the menu bar icon; Quit really quits.
+    @objc func windowClosed() { NSApp.setActivationPolicy(.accessory) }
+
+    func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if window != nil { showWindow() }
+        return true
+    }
+
+    // Menu bar
+    func makeStatusItem() {
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.target = self
+        item.button?.action = #selector(togglePanel)
+        item.button?.imagePosition = .imageLeading
+        showStatus(0)
+        panel = page("app/panel.html", "panel")
+        let holder = NSViewController()
+        holder.view = panel
+        popover.contentViewController = holder
+        popover.contentSize = NSSize(width: 360, height: 496)
+        popover.behavior = .transient
+        popover.appearance = NSAppearance(named: .darkAqua)
+        popover.delegate = self
+        glance()
+        Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { [weak self] _ in self?.glance() }
+    }
+
+    func showStatus(_ fix: Int) {
+        let image = NSImage(systemSymbolName: fix > 0 ? "exclamationmark.shield" : "checkmark.shield", accessibilityDescription: name)
+        image?.isTemplate = true
+        item.button?.image = image
+        item.button?.title = fix > 0 ? " \(fix)" : ""
+        item.button?.toolTip = name
+    }
+
+    func glance() {
+        guard !quitting else { return }
+        nextGlance -= 1  // panel requests use negative numbers, the window counts up
+        start(nextGlance, "glance", [:])
+    }
+
+    @objc func togglePanel() {
+        if popover.isShown { popover.performClose(nil); return }
+        guard let button = item.button else { return }
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
+        glance()
+        stats.reset()
+        tick()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.tick() }
+        ticker = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.tick() }
+    }
+
+    func popoverDidClose(_ note: Notification) { ticker?.invalidate(); ticker = nil }
+
+    func tick() {
+        guard popover.isShown, let data = try? JSONSerialization.data(withJSONObject: stats.read()) else { return }
+        panel.evaluateJavaScript("stats(\(String(decoding: data, as: UTF8.self)))", completionHandler: nil)
+    }
+
+    func panelAsked(_ body: [String: Any]) {
+        let view = body["view"] as? String ?? ""
+        switch body["do"] as? String {
+        case "open", "scan":
+            popover.performClose(nil)
+            showWindow()
+            if body["do"] as? String == "scan" { web.evaluateJavaScript("if (!busy) sweep('full')", completionHandler: nil) }
+            else if ["overview", "agents"].contains(view) { web.evaluateJavaScript("if (!busy) go('\(view)')", completionHandler: nil) }
+        case "settings":
+            let menu = NSMenu()
+            if #available(macOS 13.0, *) {
+                let login = menu.addItem(withTitle: "Open at login", action: #selector(toggleLogin), keyEquivalent: "")
+                login.target = self
+                login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+            }
+            menu.addItem(withTitle: "Quit \(name)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+            menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        default: break
+        }
+    }
+
+    @objc func toggleLogin() {
+        guard #available(macOS 13.0, *) else { return }
+        do {
+            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() }
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "macOS did not change this"
+            alert.informativeText = "You can set it in System Settings > General > Login Items."
+            alert.runModal()
+        }
+    }
+
+    // Only a folder the person picks here is ever looked at.
+    func chooseFolder(_ id: Int) {
+        let open = NSOpenPanel()
+        open.canChooseDirectories = true
+        open.canChooseFiles = false
+        open.prompt = "Check"
+        open.message = "Choose a skill, plugin or add-on folder. Nothing in it will be run."
+        open.beginSheetModal(for: window) { answer in
+            if answer == .OK, let url = open.url { self.start(id, "check", ["path": url.path]) }
+            else { self.web.evaluateJavaScript("receive(\(id), {event: 'result', data: null})", completionHandler: nil) }
+        }
     }
 
     func hasPython() -> Bool {
@@ -59,13 +187,16 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any],
-              let id = body["id"] as? Int, let cmd = body["cmd"] as? String else { return }
+        guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any] else { return }
+        if message.name == "panel" { return panelAsked(body) }
+        guard let id = body["id"] as? Int, let cmd = body["cmd"] as? String else { return }
         if cmd == "stop" {
             if let job = jobs[id], stoppable.contains(job.cmd) {
                 stopped.insert(id)
                 job.process.terminate()
             }
+        } else if cmd == "check", !quitting {
+            chooseFolder(id)
         } else if commands.contains(cmd), !quitting {
             start(id, cmd, body["args"] as? [String: Any] ?? [:])
         }
@@ -100,7 +231,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
                     let line = String(decoding: buffer[buffer.startIndex..<end], as: UTF8.self)
                     buffer.removeSubrange(buffer.startIndex...end)
                     if line.contains("\"event\": \"result\"") || line.contains("\"event\": \"error\"") { answered = true }
-                    self.web.evaluateJavaScript("receive(\(id), \(line))", completionHandler: nil)
+                    if cmd == "glance" { self.showGlance(line) } else { self.web.evaluateJavaScript("receive(\(id), \(line))", completionHandler: nil) }
                 }
             }
         }
@@ -108,7 +239,8 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         process.terminationHandler = { _ in finish.leave() }
         finish.notify(queue: .main) {
             self.jobs[id] = nil
-            if !answered {
+            if cmd != "glance" && cmd != "status" { self.glance() }
+            if !answered && cmd != "glance" {
                 let text = self.stopped.remove(id) != nil ? "Stopped. Your last results are unchanged." : "The check stopped unexpectedly. Try again."
                 self.web.evaluateJavaScript("receive(\(id), {event: 'error', text: '\(text)'})", completionHandler: nil)
             }
@@ -126,12 +258,25 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
         }
     }
 
-    // The window only ever shows its own page.
+    func showGlance(_ line: String) {
+        guard let reply = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any], let data = reply["data"] as? [String: Any],
+              let json = try? JSONSerialization.data(withJSONObject: data) else { return }
+        lastGlance = String(decoding: json, as: UTF8.self)
+        showStatus(data["fix"] as? Int ?? 0)
+        panel.evaluateJavaScript("glance(\(lastGlance))", completionHandler: nil)
+    }
+
+    // A page that finishes loading after the first answer still gets it.
+    func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
+        if view == panel && lastGlance != "null" { panel.evaluateJavaScript("glance(\(lastGlance))", completionHandler: nil) }
+    }
+
+    // Both pages only ever show their own files.
     func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         decisionHandler(action.request.url?.isFileURL == true ? .allow : .cancel)
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { false }
 
     // Stop scans at once, but let a change to this Mac finish so it is never left halfway.
     func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {

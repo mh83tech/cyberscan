@@ -1,13 +1,14 @@
 "use strict";
 // Draws the window. All text goes in as text, never as HTML, because app names come from other people's software.
 const AREAS = [["apps", "Apps"], ["agents", "AI agents"], ["startup", "Startup items"], ["protection", "Protection"],
-  ["network", "Home network"], ["malware", "Malware"], ["logs", "Activity logs"]];
+  ["packages", "Packages"], ["network", "Home network"], ["malware", "Malware"], ["logs", "Activity logs"]];
 const LEVEL = { fix: "Act on this", review: "Decide", info: "Good to know" };
 const INTRO = {
   apps: "Files nobody can inspect, makers Apple can't confirm, and what app updates changed.",
   agents: "What Claude Code, Codex, Cursor and others may do without asking, and what runs beside them.",
   startup: "Programs that start on their own or are online right now and need a look.",
   protection: "Switches and free tools that keep unknown programs from getting in or sending data out.",
+  packages: "Known security problems in developer packages and editor extensions. Names and versions are sent to OSV.dev, the public list.",
   network: "Devices on your network, and whether known TV and Amazon trackers can be reached.",
   malware: "Known malware, found with the free ClamAV scanner. It can take a while.",
   logs: "What the Mac's own logs say about your mic, camera and screen, and Apple's malware scanner.",
@@ -20,6 +21,7 @@ const ACTIONS = {
   fix: ["Fix this setting", "solid", "Change this setting?", "Your current settings file is saved first. You can undo this from History.", "Change setting"],
   firewall: ["Turn on", "solid", "Turn on the Mac firewall?", "It blocks unexpected incoming connections. macOS will ask for your password.", "Turn on"],
   dns: ["Block trackers", "solid", "Block known trackers on this Mac?", "This Mac will use AdGuard's free address lookup. AdGuard will see the site names it looks up.", "Block trackers"],
+  guard: ["Turn on guard", "solid", "Turn on the Claude Code guard?", "Claude Code will ask you before it opens saved logins, runs code straight from the internet, deletes your home folder and similar steps. Agents you leave running alone may stop and wait there. It catches common risks, not every one.", "Turn on"],
   lulu: ["Install LuLu", "solid", "Install LuLu?", "It asks you before an unknown app connects out, so expect questions at first. Programs may wait until you answer.", "Install LuLu"],
   blockblock: ["Install BlockBlock", "quiet", "Install BlockBlock?", "It warns you when something adds itself to startup.", "Install BlockBlock"],
   oversight: ["Install OverSight", "quiet", "Install OverSight?", "It warns you when the mic or camera turns on.", "Install OverSight"],
@@ -31,6 +33,7 @@ const POINTS = {
   agents: ["Shows what each agent can do without asking", "Finds hooks, add-ons and hidden instructions"],
   startup: ["Lists what starts without you", "Turn anything off, and back on later"],
   protection: ["Checks the switches your Mac already has", "Adds free tools that block unknown connections"],
+  packages: ["Finds versions reported as malware", "Shows what to update first"],
   network: ["Lists the devices around you", "Tests known TV, Roku and Amazon trackers"],
   malware: ["Uses the free ClamAV scanner", "Never deletes anything by itself"],
   logs: ["Shows who used your mic, camera and screen", "Looks back for anything a scan missed"],
@@ -41,6 +44,7 @@ const ICONS = {
   agents: "M5 9h14v10H5zM12 9V5M12 5h.01M9 13.500v1M15 13.500v1M2.500 13v3M21.500 13v3",
   startup: "M12 3v8M6.500 6.500a8 8 0 1 0 11 0",
   protection: "M12 3l7.500 3v5.500c0 4.500-3 7.800-7.500 9.500-4.500-1.700-7.500-5-7.500-9.500V6z",
+  packages: "M12 3l8 4.500v9L12 21l-8-4.500v-9zM4 7.500l8 4.500 8-4.500M12 12v9",
   network: "M4 11l8-7 8 7M6 9.500V20h12V9.500M9.500 15.500a3.500 3.500 0 0 1 5 0M12 18h.01",
   malware: "M8 9a4 4 0 0 1 8 0v6a4 4 0 0 1-8 0zM8 12H3.500M20.500 12H16M8 8L5 5.500M16 8l3-2.500M8 16l-3 2.500M16 16l3 2.500",
   logs: "M6 4h12v16H6zM9 9h6M9 12.500h6M9 16h3.500",
@@ -49,7 +53,7 @@ const ICONS = {
 const STEPS = { full: ["apps", "agents", "startup", "protection", "logs"], agents: ["apps", "agents"], claude: ["apps", "agents"] };
 const STAGE = [[/agent/i, "agents"], [/startup/i, "startup"], [/protection/i, "protection"], [/logs/i, "logs"]];
 const $ = id => document.getElementById(id);
-let state = { result: null, history: [], alerts: [], watch: "off", clamav: false }, view = "overview", open = null, busy = null, progress = null;
+let state = { result: null, history: [], alerts: [], watch: "off", clamav: false }, view = "overview", open = null, busy = null, progress = null, looked = null;
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -175,13 +179,21 @@ function areaState(area) {
   return review ? ["review", `${review} to decide`] : ["clear", "Clear"];
 }
 
+function when(at) {
+  const [y, m, d, h, min] = at.split(/\D/).map(Number), then = new Date(y, m - 1, d, h, min), today = new Date();
+  const days = Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate()) - new Date(y, m - 1, d)) / 864e5);
+  const day = days === 0 ? "today" : days === 1 ? "yesterday" : then.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  return `${day} at ${then.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}`;
+}
+const list = names => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
+
 function drawNav() {
   const item = (key, label, badge = "", level = "") => el("button", { on: () => go(key), disabled: Boolean(busy), ...(view === key ? { "aria-current": "page" } : {}) },
     icon(key), el("span", {}, label), badge ? el("span", { class: `count ${level}` }, String(badge)) : null);
   $("nav").replaceChildren(item("overview", "Overview"),
     ...AREAS.map(([key, label]) => {
-      const rows = live(key).filter(f => f.level !== "info");
-      return item(key, label, rows.length || "", count(rows, "fix") ? "fix" : "");
+      const fix = count(live(key), "fix");  // the same number the overview tile shows
+      return item(key, label, fix || count(live(key), "review") || "", fix ? "fix" : "");
     }),
     el("div", { class: "bottom" }), item("history", "History"));
 }
@@ -209,29 +221,49 @@ const openReport = () => engine("report").catch(e => toast(e.message, { bad: tru
 const landing = (key, title, text, button, ...extra) => [el("div", { class: "landing" },
   el("div", { class: "hero" }, el("div", {}, el("h1", {}, title), el("p", {}, text), points(key), ...extra), art(key)),
   el("div", { class: "dock" }, button))];
-const header = (key, title, text, ...buttons) => el("div", { class: "hero compact" },
-  el("div", {}, el("h1", {}, title), el("p", {}, text), el("div", { class: "row" }, ...buttons)), art(key));
+const header = (key, title, text, buttons, meta = "") => el("div", { class: "hero compact" },
+  el("div", {}, el("h1", {}, title), el("p", {}, text), el("div", { class: "row" }, ...buttons), meta ? el("p", { class: "meta" }, meta) : null), art(key));
 
 function overview() {
   const r = state.result, quick = [small("Check Claude", () => sweep("claude")), small("Check AI agents", () => sweep("agents"))];
   if (!r) return landing("overview", "Find out what's running on your Mac", "One sweep checks your apps, AI agents, startup items, protection and activity logs. Nothing is changed or uploaded.",
     scan("Scan", () => sweep("full")), el("div", { class: "row" }, ...quick));
   const rows = live(), fix = count(rows, "fix"), review = count(rows, "review");
-  const title = fix ? `${plural(fix, "thing", "things")} to act on` : review ? `${plural(review, "thing", "things")} to decide` : "Nothing needs your attention";
-  const text = `${r.scope_name}, ${r.at}. ${plural(r.checked.length, "app or tool", "apps and tools")} checked${fix && review ? `, and ${review} more to decide` : ""}.`;
+  const left = AREAS.filter(([key]) => !r.areas.includes(key)).map(([, label]) => label.toLowerCase());
+  const title = fix ? `${plural(fix, "thing needs", "things need")} your attention` : review ? "Nothing urgent" : "Your Mac looks good";
+  const text = (fix ? "Start with the list below." : review ? "" : "Nothing in this scan needs you.")
+    + (review ? ` ${plural(review, "other item is", "other items are")} for you to decide when you have time.`.replace(fix ? "" : "other ", "") : "")
+    + (left.length ? ` Not checked yet: ${list(left)}.` : "");
   const mode = (key, label) => el("button", { "aria-pressed": String(state.watch === key), disabled: changing, on: () => setWatch(key) }, label);
-  const top = rows.filter(f => f.level !== "info").slice(0, 5);
+  const top = rows.filter(f => f.level === "fix").slice(0, 3);
   return [
-    header("overview", title, text, el("button", { class: "solid", on: () => sweep("full") }, "Scan again"), ...quick, small("Open report", openReport)),
+    header("overview", title, text.trim(), [el("button", { class: "solid", on: () => sweep("full") }, "Scan again"), small("Check Claude", () => sweep("claude")), small("Open report", openReport)],
+      `${r.scope === "full" ? "Last scan" : r.scope_name} ${when(r.at)}. ${plural(r.checked.length, "app or tool", "apps and tools")} checked.`),
     ...(r.notes.length ? [el("h2", {}, "Result"), ...r.notes.map(n => el("p", {}, n))] : []),
+    ...(top.length ? [el("div", { class: "first" }, ...stagger(top.map(row)))] : []),
     el("div", { class: "tiles" }, ...stagger(AREAS.map(([key, label]) => {
       const [level, words] = areaState(key);
       return el("button", { class: "tile", on: () => go(key) }, el("img", { src: `art/${key}.webp`, alt: "" }), el("strong", {}, label), el("span", { class: level }, words));
     }))),
     el("div", { class: "routine" }, el("span", {}, "Check automatically"), el("div", { class: "segment" }, mode("off", "Off"), mode("daily", "Daily at 9"), mode("allday", "All day"))),
-    ...(top.length ? [el("h2", {}, "Start here"), ...stagger(top.map(row))] : []),
-    ...(state.alerts.length ? [el("h2", {}, "Recent alerts"), ...state.alerts.slice(0, 5).map(a => el("p", {}, `${a.at}: ${a.text.replace(/[*`]/g, "")}`))] : []),
+    ...(state.alerts.length ? [el("h2", {}, "Recent alerts"), ...state.alerts.slice(0, 5).map(a => el("p", {}, `${when(a.at)}: ${a.text.replace(/[*`]/g, "")}`))] : []),
   ];
+}
+// AI agents only: the guard while it is on, and a look inside something before it is installed.
+function guardCard() {
+  const g = state.guard;
+  if (!g || !g.on) return null;
+  const off = () => change(async () => { const done = await engine("guard_off"); await refresh(); toast(done.text); });
+  return el("div", { class: "card" }, el("div", { class: "split" }, el("div", {}, el("b", {}, "Claude Code guard is on"),
+    el("p", {}, g.today ? `It stepped in ${plural(g.today, "time", "times")} today.` : "It has not needed to step in today.")), el("button", { class: "quiet", disabled: changing, on: off }, "Turn off")),
+    ...g.stops.slice(0, 4).map(s => el("div", { class: "member" }, el("span", {}, s.why), el("span", { class: s.did === "deny" ? "fix" : "none" }, `${s.did === "deny" ? "Blocked" : "Asked you"} ${when(s.at)}`))));
+}
+const lookInside = () => change(async () => { const found = await engine("check"); if (found) looked = found; });
+function lookedCard() {
+  if (!looked) return null;
+  const words = { risk: ["fix", "Don't install this yet"], unread: ["review", "Not fully checked"], clear: ["clear", "No known warning signs"] }[looked.verdict];
+  return el("div", { class: "card" }, el("div", { class: "split" }, el("div", {}, el("b", {}, looked.name), el("p", {}, `${plural(looked.files, "file", "files")} read. Nothing was run. It finds common tricks, not every one.`)),
+    el("span", { class: `level ${words[0]}` }, words[1])), ...looked.found.map(f => el("div", { class: "member" }, el("span", {}, `${f.file}: ${f.text}`), el("span", { class: f.level === "high" ? "fix" : "none" }, { high: "Risk", unread: "Not read", note: "Note" }[f.level]))));
 }
 function area(key) {
   const label = AREAS.find(a => a[0] === key)[1], checked = state.result && state.result.areas.includes(key);
@@ -239,18 +271,22 @@ function area(key) {
   const malware = async () => {
     if (state.clamav || await ask("Install ClamAV?", "It is a free, open source malware scanner from Cisco, about 150 MB. macOS will ask for your password.", "Install and scan")) job("malware", {}, "Scanning for malware");
   };
-  const run = { network, malware, agents: () => sweep("agents") }[key] || (() => sweep("full"));
+  const packages = () => job("packages", {}, "Checking your packages");
+  const run = { network, malware, packages, agents: () => sweep("agents") }[key] || (() => sweep("full"));
   const warning = key === "network" ? " Only run this on your own network, not at work or on public Wi-Fi." : "";
-  if (!checked) return landing(key, label, INTRO[key] + warning, scan("Scan", run));
+  const extra = key === "agents" ? [small("Check before you install", lookInside)] : [], cards = key === "agents" ? [guardCard(), lookedCard()].filter(Boolean) : [];
+  if (!checked) return [...landing(key, label, INTRO[key] + warning, scan("Scan", run), ...(extra.length ? [el("div", { class: "row" }, ...extra)] : [])), ...cards];
   const all = state.result.findings.filter(f => f.area === key), current = all.filter(f => !f.ignored), ignored = all.filter(f => f.ignored);
-  return [header(key, label, INTRO[key] + warning, el("button", { class: "solid", on: run }, "Scan again")),
-    el("h2", {}, current.length ? "Found" : "Clear"),
+  const fix = count(live(key), "fix"), review = count(live(key), "review");
+  const sum = [fix && `${fix} to act on`, review && `${review} to decide`].filter(Boolean).join(", ");
+  return [header(key, label, INTRO[key] + warning, [el("button", { class: "solid", on: run }, "Scan again"), ...extra]), ...cards,
+    el("h2", {}, sum || (current.length ? "Nothing to act on" : "Clear")),
     ...(current.length ? stagger(current.map(row)) : [el("p", {}, "Nothing here needs a look.")]),
     ...(ignored.length ? [el("h2", {}, "Ignored"), ...ignored.map(row)] : [])];
 }
 function history() {
   return [el("h1", {}, "History"), el("p", {}, "Every change made from this window. Most can be undone."), el("h2", {}, state.history.length ? "Changes" : "No changes yet"),
-    ...state.history.map(h => el("div", { class: "member" }, el("span", {}, `${h.at}: ${h.text}`),
+    ...state.history.map(h => el("div", { class: "member" }, el("span", {}, `${when(h.at)}: ${h.text}`),
       h.undone ? el("span", { class: "none" }, "Undone") : el("button", { class: "quiet", disabled: changing, on: () => undoChange(h.n) }, "Undo")))];
 }
 

@@ -6,6 +6,7 @@ import os
 import plistlib
 import re
 import shlex
+import shutil
 import stat
 import time
 
@@ -241,6 +242,68 @@ def firewall(on):
         raise Refused("macOS accepted the change but the firewall did not switch. Check System Settings > Network > Firewall.")
 
 
+def guard_command(folder):
+    return "/usr/bin/python3 %s" % shlex.quote(os.path.join(folder, "app", "cloakwatch", "guard.py"))
+
+
+def claude_settings():
+    return os.path.expanduser("~/.claude/settings.json")
+
+
+def guard_state(folder):
+    """True or False, or None when Claude Code is not set up here."""
+    if not os.path.isdir(os.path.dirname(claude_settings())):
+        return None
+    try:
+        with open(claude_settings()) as f:
+            groups = json.load(f).get("hooks", {}).get("PreToolUse", [])
+        return any(h.get("command") == guard_command(folder) for g in groups for h in g.get("hooks", []))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+
+
+def guard_on(folder):
+    if guard_state(folder) is not False:
+        raise Refused("The guard is already on, or Claude Code's settings could not be read.")
+    install_copy(folder)
+    path, raw = claude_settings(), b"{}"
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            raw = f.read()
+        backup = os.path.join(folder, "backups", "%d-settings.json" % time.time_ns())
+        os.makedirs(os.path.dirname(backup), mode=0o700, exist_ok=True)
+        with os.fdopen(os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+            f.write(raw)
+    else:
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600))
+    data = json.loads(raw)
+    data.setdefault("hooks", {}).setdefault("PreToolUse", []).append({
+        "matcher": "Bash|Monitor|Read|Edit|Write|MultiEdit", "hooks": [{"type": "command", "command": guard_command(folder), "timeout": 10}]})
+    write_same_mode(path, (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode())
+    if not guard_state(folder):
+        raise Refused("The guard could not be turned on.")
+
+
+def guard_off(folder):
+    """Takes out only the guard, so other edits made since stay."""
+    if not guard_state(folder):
+        raise Refused("The guard is already off.")
+    with open(claude_settings(), "rb") as f:
+        raw = f.read()
+    write_same_mode(claude_settings(), edited(raw, {"op": "hook", "sha": digest(guard_command(folder).encode())}))
+
+
+def install_copy(folder):
+    """Background parts run from their own copy, so they survive a deleted download or a moved app."""
+    root = os.path.join(folder, "app")
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    shutil.copytree(os.path.dirname(os.path.abspath(__file__)), os.path.join(root, "cloakwatch"),
+                    ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
+    return root
+
+
 def perform(finding, action, member, folder):
     """Do one thing. Returns (what happened, how to undo it or None)."""
     target = finding["target"]
@@ -265,6 +328,9 @@ def perform(finding, action, member, folder):
     if action == "firewall":
         firewall(True)
         return "The Mac firewall is on.", {"op": "firewall_off"}
+    if action == "guard":
+        guard_on(folder)
+        return "The guard is on. It starts with your next Claude Code session.", {"op": "guard_off", "folder": folder}
     if action == "dns":
         names = tools.dns_on()
         if not names:
@@ -306,6 +372,9 @@ def reverse(undo):
     if op == "firewall_off":
         firewall(False)
         return "The Mac firewall is off again."
+    if op == "guard_off":
+        guard_off(undo["folder"])
+        return "The guard is off."
     if op == "dns_off":
         left = tools.dns_off(undo["names"])
         if left:

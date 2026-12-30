@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src file:; style-src file:; img-src file:">
+<title>Mac status</title>
+<link rel="stylesheet" href="panel.css">
+</head>
+<body>
+<header><div><h1 id="title">Checking</h1><p id="when"></p></div><img src="art/overview.webp" alt=""></header>
+<button class="card wide" id="top" hidden><span id="top-text"></span><b>Review</b></button>
+<section class="grid">
+  <button class="card" id="agents"><h2>AI agents</h2><p id="agents-text">Looking</p></button>
+  <button class="card" id="guard"><h2>Claude Code guard</h2><p id="guard-text">Looking</p></button>
+  <div class="card"><h2>CPU</h2><p id="cpu">Measuring</p><i><u id="cpu-bar"></u></i></div>
+  <div class="card"><h2>Memory</h2><p id="memory">Measuring</p><i><u id="memory-bar"></u></i></div>
+  <div class="card"><h2>Disk</h2><p id="disk">Measuring</p><i><u id="disk-bar"></u></i></div>
+  <div class="card"><h2>Network</h2><p id="down">Measuring</p><p id="up"></p></div>
+</section>
+<p id="line"></p>
+<footer><button id="scan" class="solid">Scan now</button><button id="open">Open window</button><button id="more" aria-label="Settings">Settings</button></footer>
+<script src="panel.js"></script>
+</body>
+</html>

@@ -196,22 +196,24 @@ def choices():
 
 
 def protection():
-    return protect.plan([a for p, a in cli.load_state()["apps"].items() if os.path.exists(p)], choices())
+    return protect.plan([a for p, a in cli.load_state()["apps"].items() if os.path.exists(p)], choices(), firewall=protect.firewall_on())
 
 
 def settle(result):
     """Make saved findings agree with what is really blocked or switched off now."""
-    off, safe = trackers.blocked(), {a["name"] for a in protection()["apps"] for p in a["parts"] if p["id"].startswith("setting:") and p["state"] == "protected"}
+    off, safe = trackers.blocked(), {a["name"] for a in protection()["apps"] for p in a["parts"] if p["id"].startswith("setting:") and p["state"] == "protected"} | ({"Mac firewall"} if protect.firewall_on() else set())
     for f in result["findings"]:
         companies = f["target"].get("companies")
         if companies and trackers.known_hosts(companies):
             stopped = all(h in off for h in trackers.known_hosts(companies))
+        elif f["title"] == "Incoming firewall is off":
+            stopped = "Mac firewall" in safe
         elif " can send usage data to " in f["title"]:
             stopped = f["title"].split(" can send usage data")[0] in safe
         else:
             continue
         if stopped:
-            f.setdefault("done", "Taken care of by Protect me.")
+            f.setdefault("done", "Taken care of by Shield.")
         else:
             f.pop("done", None)
 
@@ -239,16 +241,37 @@ def protect_me(only=None):
         finish(result)
     n = len(done)
     return {"text": " ".join((["%d thing%s protected." % (n, "" if n == 1 else "s")] if n else ["Everything that can be protected already is."] if not problems else []) + problems),
-            "problems": len(problems)}
+            "problems": len(problems), "done": summary({d["id"] for d in done}, problems)}
+
+
+def summary(ids, problems):
+    """What changed, in numbers, and which open apps need a restart to notice."""
+    changed = [a for a in protection()["apps"] if any(p["id"] in ids for p in a["parts"])]
+    _, out = system.run("/bin/ps", "-axo", "comm=")
+    busy = [a["name"] for a in changed if any(p + "/" in out for p in a["paths"]) and any(actions.main_running(p) for p in a["paths"] if p + "/" in out)]
+    return {"trackers": sum(i.startswith("tracker:") for i in ids), "firewall": "mac:firewall" in ids, "problems": problems, "restart": busy,
+            "tools": [t["name"] for t in protect.TOOLS if "setting:" + t["id"] in ids]}
+
+
+def restart(name):
+    """Close one app normally and open it again. It can still ask to save."""
+    paths = next((a["paths"] for a in protection()["apps"] if a["name"] == name), [])
+    path = next((p for p in paths if actions.main_running(p)), None)
+    if not path:
+        raise actions.Refused("%s isn't open right now." % name)
+    actions.quit_app({"path": path})
+    if system.run("/usr/bin/open", path)[0]:
+        raise actions.Refused("%s closed but did not open again. Open it yourself." % name)
+    return {"text": "Restarted %s." % name}
 
 
 def allow(ident):
-    """Undo one part of Protect me, and remember not to turn it on again."""
+    """Undo one part of Shield, and remember not to turn it on again."""
     hosts = set(trackers.known_hosts([ident.split(":", 1)[1]])) if ident.startswith("tracker:") else set()
     entry = next((h for h in read("history.json", [])[::-1] if not h["undone"] and (
-        h["undo"].get("protect") == ident or h["undo"]["op"] == "unblock" and hosts & set(h["undo"]["hosts"]))), None)
+        h["undo"].get("protect") == ident or ident == "mac:firewall" and h["undo"]["op"] == "firewall_off" or h["undo"]["op"] == "unblock" and hosts & set(h["undo"]["hosts"]))), None)
     if not entry:
-        raise actions.Refused("This was already set before Protect me, so there is nothing here to undo.")
+        raise actions.Refused("This was already set before Shield, so there is nothing here to undo.")
     return undo(entry["n"])
 
 
@@ -311,7 +334,7 @@ def undo(number):
                 del m["done"]
     entry["undone"] = True
     write("history.json", history)
-    freed = [entry["undo"]["protect"]] if entry["undo"].get("protect") else [
+    freed = [entry["undo"]["protect"]] if entry["undo"].get("protect") else ["mac:firewall"] if entry["undo"]["op"] == "firewall_off" else [
         "tracker:" + c for c, hosts in trackers.ADDRESSES.items() if entry["undo"]["op"] == "unblock" and set(hosts) & set(entry["undo"]["hosts"])]
     if freed:
         write("protect.json", dict(choices(), allowed=sorted(set(choices().get("allowed", [])) | set(freed))))
@@ -361,7 +384,7 @@ def serve():
         args = request.get("args") or {}
         reply = {
             "status": status, "glance": glance, "protect": lambda: protect_me(args.get("only")), "allow": lambda: allow(str(args["id"])),
-            "page": lambda: open_page(str(args["id"])), "report": open_report,
+            "page": lambda: open_page(str(args["id"])), "restart": lambda: restart(str(args["name"])), "report": open_report,
             "packages": lambda: packages_check(tell),
             "sweep": lambda: sweep(args.get("scope", "full"), tell),
             "network": lambda: network(tell), "malware": lambda: malware_only(tell),

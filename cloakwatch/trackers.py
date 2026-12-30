@@ -30,7 +30,8 @@ KNOWN = (
     ("Google Analytics", "usage", ("www.google-analytics.com", "ssl.google-analytics.com")),
 )
 # Checks with no address of their own, so they can be named but not blocked.
-NAMED = (("Umber Finch", re.compile(rb"umber[-_ ]?finch", re.I)), ("Glistening Summit", re.compile(rb"glistening[-_ ]?summit", re.I)))
+NAMED = (("Umber Finch", re.compile(rb"umber[-_ ]?finch", re.I), (b"umber", b"Umber", b"UMBER")),
+         ("Glistening Summit", re.compile(rb"glistening[-_ ]?summit", re.I), (b"glistening", b"Glistening", b"GLISTENING")))
 KIND = {company: kind for company, kind, _ in KNOWN}
 ADDRESSES = {company: hosts for company, _, hosts in KNOWN}
 # Browsers carry lists of trackers in order to block them.
@@ -72,7 +73,7 @@ def look(path):
     found = [(company, kind, host) for company, kind, hosts in KNOWN for host in hosts if whole(data, host.encode())]
     if len({company for company, _, _ in found}) > 7:
         return []
-    return found + [(name, "device", "") for name, pattern in NAMED if pattern.search(data)]
+    return found + [(name, "device", "") for name, pattern, words in NAMED if any(w in data for w in words) and pattern.search(data)]
 
 
 def find(app, bundle_id=""):
@@ -89,6 +90,22 @@ def find(app, bundle_id=""):
             if short not in row["files"] and len(row["files"]) < 3:
                 row["files"].append(short)
     return sorted(out.values(), key=lambda r: r["company"])
+
+
+def same_app(apps):
+    """Old, staged and backup copies of one app count as one app."""
+    groups = {}
+    for a in apps:
+        groups.setdefault(a.get("id") or a.get("path") or a["name"], []).append(a)
+    out = []
+    for group in groups.values():
+        best = min(group, key=lambda a: (a["name"].startswith("."), len(a["name"])))
+        found = {}
+        for a in [best] + group:
+            for t in a.get("trackers") or []:
+                found.setdefault(t["company"], t)
+        out.append(dict(best, trackers=list(found.values()), copies=len(group), paths=[a["path"] for a in group if a.get("path")]))
+    return out
 
 
 def blocked():

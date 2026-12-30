@@ -3,7 +3,7 @@
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=$1
-name=${2:-Cloakwatch}
+name=${2:-CyberScan}
 version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$root/cloakwatch/__init__.py")
 app="$out/$name.app"
 res="$app/Contents/Resources"
@@ -46,6 +46,7 @@ cat > "$app/Contents/Info.plist" <<EOF
 <key>CFBundleVersion</key><string>$version</string>
 <key>LSMinimumSystemVersion</key><string>11.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>dev.cloakwatch.app</string><key>CFBundleURLSchemes</key><array><string>cloakwatch</string></array></dict></array>
 </dict></plist>
 EOF
 plutil -lint "$app/Contents/Info.plist"

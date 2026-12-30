@@ -72,7 +72,7 @@ def from_trackers(apps):
     """One finding per company, across every app that carries its code."""
     from . import trackers
     out, groups, off = [], {}, trackers.blocked()
-    for a in apps:
+    for a in trackers.same_app(apps):
         for t in a.get("trackers") or []:
             groups.setdefault((t["kind"], t["company"]), []).append((a, t))
     usage = {}
@@ -219,6 +219,9 @@ def from_logs(trail):
     for a in trail["apple"] or []:
         out.append(make("logs", "fix", "Apple's malware scanner reported %s" % a["result"], "Reported by %s at %s." % (a["scanner"], a["when"]),
                         "Restart your Mac, install updates, then run the malware scan.", "%s|%s" % (a["scanner"], a["when"]), ["ignore"]))
+    if trail.get("unfinished"):
+        out.append(make("logs", "info", "Some of Apple's own malware checks were cut short", "macOS cancelled %d. They run again by themselves, and nothing was reported." % trail["unfinished"],
+                        "Nothing to do.", "unfinished", ["ignore"]))
     if trail["sensors"]:
         lines = ["%s used the %s, last at %s" % (s["app"], s["used"], s["last"]) for s in trail["sensors"]]
         out.append(make("logs", "info", "%d recent uses of your mic, camera or screen" % len(lines), "From the last %d hours." % trail["hours"],

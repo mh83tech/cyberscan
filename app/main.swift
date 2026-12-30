@@ -4,7 +4,7 @@ import ServiceManagement
 import WebKit
 
 let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Security sweep"
-let commands: Set<String> = ["status", "sweep", "network", "malware", "act", "undo", "watch", "report", "packages", "guard_off", "check", "protect", "allow", "page"]
+let commands: Set<String> = ["status", "sweep", "network", "malware", "act", "undo", "watch", "report", "packages", "guard_off", "check", "protect", "allow", "page", "restart"]
 let stoppable: Set<String> = ["status", "sweep", "network", "malware", "packages", "check", "glance"]
 
 final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate, NSPopoverDelegate {
@@ -20,6 +20,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     var ticker: Timer?
     var lastGlance = "null"
     var nextGlance = -1
+    var loaded = false, wanted: String?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         makeMenu()
@@ -64,6 +65,21 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
     func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
         if window != nil { showWindow() }
         return true
+    }
+
+    // cloakwatch://shield opens the window at that page. A link can only show a page, never press a button.
+    func application(_ app: NSApplication, open urls: [URL]) {
+        let pages = ["shield": "protect", "overview": "overview", "agents": "agents"]
+        guard let page = urls.first?.host.flatMap({ pages[$0] }) else { return }
+        wanted = page
+        if window != nil { showWindow() }
+        showWanted()
+    }
+
+    func showWanted() {
+        guard loaded, let page = wanted else { return }
+        wanted = nil
+        web.evaluateJavaScript("if (!busy) go('\(page)')", completionHandler: nil)
     }
 
     // Menu bar
@@ -268,6 +284,7 @@ final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavi
 
     // A page that finishes loading after the first answer still gets it.
     func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
+        if view == web { loaded = true; showWanted() }
         if view == panel && lastGlance != "null" { panel.evaluateJavaScript("glance(\(lastGlance))", completionHandler: nil) }
     }
 

@@ -11,6 +11,7 @@ from concurrent.futures import ProcessPoolExecutor
 
 from . import __version__, agents, detect, home, logs, system, tools
 
+NAME = os.environ.get("CLOAKWATCH_NAME", "CyberScan")
 HOME = os.environ.get("CLOAKWATCH_HOME") or os.path.expanduser("~/.cloakwatch")
 STATE = os.path.join(HOME, "state.json")
 REPORT = os.path.join(HOME, "report.md")
@@ -83,7 +84,7 @@ def build_report(apps, startup, conns, prot, expo, changes, agent=None, trail=No
     odd_start = [s for s in startup if s["reasons"]]
     odd_conn = [c for c in conns if c["reasons"]]
     off = [p for p in prot if not p["on"]]
-    out = ["# Cloakwatch report", "", time.strftime("%Y-%m-%d %H:%M"), "",
+    out = ["# %s report" % NAME, "", time.strftime("%Y-%m-%d %H:%M"), "",
            "**%d apps checked: %d contain files you cannot inspect, %d unclear.** %d startup items and %d connected programs need a "
            "look. %d protections are off." % (len(apps), len(bad), len(unsure), len(odd_start), len(odd_conn), len(off)),
            ""]
@@ -209,8 +210,8 @@ def cmd_scan(args):
 
 
 def notify(text):
-    script = "on run argv\ndisplay notification (item 1 of argv) with title \"Cloakwatch\" sound name \"Basso\"\nend run"
-    subprocess.run(["/usr/bin/osascript", "-e", script, text[:200]], capture_output=True)
+    script = "on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv) sound name \"Basso\"\nend run"
+    subprocess.run(["/usr/bin/osascript", "-e", script, text[:200], NAME], capture_output=True)
 
 
 def cmd_daily(args):
@@ -257,7 +258,7 @@ def cmd_daily(args):
         mine = {}
     if mine.get("on"):
         from . import protect
-        shown = protect.plan([state["apps"][p] for p in paths if p in state["apps"]], mine)
+        shown = protect.plan([state["apps"][p] for p in paths if p in state["apps"]], mine, firewall=protect.firewall_on())
         alerts += protect.news(shown, mine.get("open", []))
         save(os.path.join(HOME, "protect.json"), json.dumps(dict(mine, open=protect.open_ids(shown)), indent=1))
     state["last_run"] = now
@@ -384,7 +385,7 @@ def do_step(key):
 def cmd_protect(args):
     others = system.other_security()
     if others:
-        print("Already here: %s. Keep it. Cloakwatch does not replace it." % ", ".join(others))
+        print("Already here: %s. Keep it. %s does not replace it." % (", ".join(others), NAME))
     steps = plan()
     if not steps:
         print("Everything is already set up.")
@@ -407,6 +408,27 @@ def cmd_protect(args):
         print("NOT DONE: %s" % text)
     print("\nThe Mac firewall stops incoming connections only. To stop an app sending data out, quit it or move it to the Trash.")
     return 1 if failed else 0
+
+
+def cmd_shield(args):
+    """Read-only. The person presses the button in the window, never the agent."""
+    from . import api, protect
+    shown = api.protection()
+    if not shown["scanned"]:
+        print("Run ./run sweep first, so it knows which apps to look at.")
+        return 1
+    todo = protect.open_ids(shown)
+    if args.json:
+        print(json.dumps(shown, indent=1))
+    else:
+        words = {"open": "Not protected", "partly": "Partly protected", "cant": "Can't block", "allowed": "Allowed by you", "protected": "Protected"}
+        for a in shown["apps"]:
+            print("- %s: %s (%s)" % (a["name"], words[a["verdict"]], "; ".join(p["text"] for p in a["parts"])))
+        print("\n%d left to turn off or block. Only the person can do that, with the Shield button in the app." % len(todo))
+    if args.open and system.run("/usr/bin/open", "cloakwatch://shield")[0]:
+        print("The app is not installed, so its window could not be opened.")
+        return 1
+    return 3 if todo else 0
 
 
 def cmd_agents(args):
@@ -608,6 +630,10 @@ def main(argv=None):
     s = sub.add_parser("protect", help="lock down after one yes")
     s.add_argument("--yes", action="store_true", help="skip the question")
     s.set_defaults(fn=cmd_protect)
+    s = sub.add_parser("shield", help="show which apps can still track you; --open shows the button; changes nothing")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--open", action="store_true", help="open the app at Shield")
+    s.set_defaults(fn=cmd_shield)
     s = sub.add_parser("watch", help="daily (9am), allday (hourly and on changes), off, or status with recent alerts")
     s.add_argument("action", nargs="?", choices=["on", "daily", "allday", "off", "status"], default="status")
     s.set_defaults(fn=cmd_watch)
@@ -635,7 +661,7 @@ def main(argv=None):
     s.set_defaults(fn=cmd_daily)
     args = p.parse_args(argv)
     if sys.platform != "darwin":
-        print("Cloakwatch supports macOS only.", file=sys.stderr)
+        print("%s supports macOS only." % NAME, file=sys.stderr)
         return 2
     if not args.cmd:
         args = p.parse_args(["scan"])

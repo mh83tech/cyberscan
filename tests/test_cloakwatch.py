@@ -192,6 +192,12 @@ class Logs(unittest.TestCase):
                 for s in ("NoThreatDetected", "ThreatRemediated")]
         self.assertEqual([d["result"] for d in logs.apple_detections(rows)], ["ThreatRemediated"])
 
+    def test_cancelled_apple_check_is_not_malware_and_not_hidden(self):
+        rows = [{"eventMessage": '{"status_code": 30, "status_message": "PluginCanceled"}'}]
+        self.assertEqual((logs.apple_detections(rows), logs.unfinished(rows)), ([], 1))
+        found = findings.from_logs({"apple": [], "sensors": [], "unfinished": 1, "hours": 24})
+        self.assertEqual([f["level"] for f in found], ["info"])
+
 
 class Tools(unittest.TestCase):
     def test_dns_only_touches_unset_connections_and_undo_only_ours(self):
@@ -684,11 +690,16 @@ class Protect(unittest.TestCase):
         with open(self.hosts, "w") as f:
             f.write("127.0.0.1 localhost\n")
         self.asked = []
+        self.wall = os.path.join(self.folder, "wall")
+        with open(self.wall, "w") as f:
+            f.write('#!/bin/sh\nif [ "$1" = --getglobalstate ]; then cat "$0.state" 2>/dev/null || echo disabled; elif [ "$2" = on ]; then echo enabled > "$0.state"; else echo disabled > "$0.state"; fi\n')
+        os.chmod(self.wall, 0o755)
 
         def admin(command):
             self.asked.append(command)
             return subprocess.run(command).returncode == 0
         for target, name, value in ((trackers, "HOSTS", self.hosts), (trackers, "REFRESH", "true"), (actions, "admin", admin), (protect, "still_reachable", lambda h: []),
+                                    (actions, "FIREWALL", self.wall), (actions, "main_running", lambda p: False),
                                     (cli, "HOME", self.folder), (cli, "STATE", self.folder + "/state.json"), (cli, "PAGE", self.folder + "/report.html")):
             p = mock.patch.object(target, name, value)
             p.start()
@@ -717,11 +728,12 @@ class Protect(unittest.TestCase):
         app = {"name": "Claude", "id": "com.anthropic.claudefordesktop", "path": one, "trackers": [{"company": "Sift", "kind": "device"}]}
         other = {"name": "Shop", "id": "x.shop", "path": two, "trackers": [{"company": "Segment", "kind": "usage"}]}
         api.write("state.json", {"engine": api.__version__, "alerts": [], "apps": {one: app, two: other, "/gone/Old.app": dict(other, name="Old")}})
-        self.assertEqual({a["name"]: a["verdict"] for a in api.protection()["apps"]}, dict.fromkeys(("Claude", "Claude Code", "Codex", "Shop"), "open"))
-        api.protect_me()
+        self.assertEqual({a["name"]: a["verdict"] for a in api.protection()["apps"]}, dict.fromkeys(("Claude", "Claude Code", "Codex", "Shop", "This Mac"), "open"))
+        did = api.protect_me()["done"]
+        self.assertEqual((did["trackers"], did["tools"], did["firewall"], did["problems"]), (2, ["Claude Code", "Codex"], True, []))
         self.assertEqual(len(self.asked), 1)  # one password window
         self.assertEqual({a["name"]: a["verdict"] for a in api.protection()["apps"]},
-                         {"Claude": "partly", "Claude Code": "protected", "Codex": "protected", "Shop": "protected"})
+                         {"Claude": "partly", "Claude Code": "protected", "Codex": "protected", "Shop": "protected", "This Mac": "protected"})
         self.assertEqual(json.loads(self.text(claude))["env"], {"MINE": "1", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1"})
         self.assertIn("[otel]\nenabled = true", self.text(codex))
         api.allow("tracker:Sift")
@@ -731,9 +743,10 @@ class Protect(unittest.TestCase):
         self.assertNotIn("sift", self.text(self.hosts))
         api.protect_me("tracker:Sift")
         self.assertIn("sift", self.text(self.hosts))
-        for ident in ("tracker:Sift", "tracker:Segment", "setting:claude-code", "setting:codex"):
+        for ident in ("tracker:Sift", "tracker:Segment", "setting:claude-code", "setting:codex", "mac:firewall"):
             api.allow(ident)
         self.assertEqual((self.text(claude), self.text(codex), self.text(self.hosts).rstrip("\n") + "\n"), before)
+        self.assertFalse(protect.firewall_on())
 
     def test_comments_in_settings_survive(self):
         text = '{\n  // my notes, "telemetry.telemetryLevel": "all"\n  "a": ["x,}", 1,],\n  "telemetry.telemetryLevel": "all", /* why */\n}\n'
@@ -773,6 +786,24 @@ class Protect(unittest.TestCase):
             done, problems = protect.apply(["setting:codex", "tracker:Sift"], self.folder, self.home)
         self.assertEqual([d["id"] for d in done], ["setting:codex"])
         self.assertIn("Sift can still be reached", problems[0])
+
+    def test_copies_of_one_app_are_one_row(self):
+        t = [{"company": "PostHog", "kind": "usage", "files": ["x"], "hosts": []}]
+        apps = [{"name": n, "id": "x.one", "path": "/A/%s.app" % n, "trackers": t} for n in (".One-staged", "One old", "One")]
+        row, = protect.plan(apps, {}, self.home)["apps"]
+        self.assertEqual((row["name"], row["copies"], len(row["parts"])), ("One", 3, 1))
+        self.assertIn("1 app can", findings.from_trackers(apps)[0]["title"])
+
+    def test_firewall_failure_is_said(self):
+        with mock.patch.object(actions, "admin", lambda c: False):
+            done, problems = protect.apply(["mac:firewall"], self.folder, self.home)
+        self.assertEqual((done, problems), ([], ["The Mac firewall is still off."]))
+
+    def test_quick_words_never_hide_a_match(self):
+        for cap, pattern in detect.CAPABILITIES.items():
+            for part, word in zip(pattern.split(b"|"), detect.CAP_WORDS[cap]):
+                self.assertIn(word, part)
+        self.assertEqual(len(detect.B64_RE.findall(b"var a='" + b"A" * 9000 + b"'")), 1)
 
     def test_named_check_is_never_called_protected(self):
         shown = protect.plan([{"name": "Z", "id": "z", "trackers": [{"company": "Umber Finch", "kind": "device"}]}], {}, self.home)

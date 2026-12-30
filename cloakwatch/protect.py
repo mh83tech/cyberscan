@@ -1,4 +1,4 @@
-"""Protect me: switch off optional data sharing in AI tools and block the trackers found in apps. Everything can be undone.
+"""Shield: switch off optional data sharing in AI tools, block the trackers found in apps, turn on the Mac firewall. All of it can be undone.
 
 Each switch below is the one its maker documents. What cannot be switched off or blocked is said, not hidden."""
 import copy
@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import socket
 import time
 
@@ -214,16 +215,23 @@ def restore(undo):
     return "%s is back to its own settings." % tool["name"]
 
 
-def plan(apps, choices, home=None):
+def firewall_on():
+    from . import actions, system
+    return "enabled" in system.run(actions.FIREWALL, "--getglobalstate")[1]
+
+
+def plan(apps, choices, home=None, firewall=None):
     """What is protected right now, read from the real files. choices holds what the person allowed."""
     home, off, allowed = home or os.path.expanduser("~"), trackers.blocked(), set(choices.get("allowed", []))
-    rows, costs = {}, []
+    rows, costs, places = {}, [], {}
 
     def part(name, ident, text, state, fixable=True):
         if state == "open" and ident in allowed:
             state = "allowed"
         rows.setdefault(name, []).append({"id": ident, "text": text, "state": state, "fixable": fixable})
 
+    if firewall is not None:
+        part("This Mac", "mac:firewall", "Firewall for incoming connections", "protected" if firewall else "open")
     names = {t["bundle"]: t["name"] for t in TOOLS if t.get("bundle")}
     for tool in TOOLS:
         if not os.path.exists(os.path.join(home, tool["here"])):
@@ -237,8 +245,9 @@ def plan(apps, choices, home=None):
             part(tool["name"], "setting:" + tool["id"], "Its settings file could not be read, so nothing was changed.", "cant", False)
         if tool.get("limit"):
             part(tool["name"], "", tool["limit"], "cant", False)
-    for a in apps:
+    for a in trackers.same_app(apps):
         name = names.get(a.get("id"), a["name"])
+        places[name] = {"copies": a["copies"], "paths": [p for p in a["paths"] if p.endswith(".app")]}
         for t in a.get("trackers") or []:
             hosts = trackers.known_hosts([t["company"]])
             if not hosts:
@@ -253,7 +262,7 @@ def plan(apps, choices, home=None):
         states = {p["state"] for p in parts}
         verdict = ("open" if "open" in states else "allowed" if states <= {"allowed", "cant"} and "allowed" in states
                    else "cant" if states == {"cant"} else "partly" if states & {"cant", "allowed"} else "protected")
-        out.append({"name": name, "verdict": verdict, "parts": parts})
+        out.append(dict(places.get(name, {"copies": 1, "paths": []}), name=name, verdict=verdict, parts=parts))
     order = ("open", "partly", "cant", "allowed", "protected")
     out.sort(key=lambda r: (order.index(r["verdict"]), r["name"].lower()))
     has = " ".join(list(rows) + [a["name"] for a in apps]).lower()
@@ -262,7 +271,7 @@ def plan(apps, choices, home=None):
 
 
 def open_ids(shown):
-    """Everything Protect me would change, once each."""
+    """Everything Shield would change, once each."""
     return list(dict.fromkeys(p["id"] for a in shown["apps"] for p in a["parts"] if p["state"] == "open"))
 
 
@@ -279,7 +288,7 @@ def still_reachable(hosts):
 
 
 def apply(ids, folder, home=None):
-    """Returns (changes with their undo, problems). Settings first, then one password window for all blocking."""
+    """Returns (changes with their undo, problems). Settings first, then one password window for the rest."""
     from . import actions
     home, done, problems = home or os.path.expanduser("~"), [], []
     for tool in TOOLS:
@@ -293,24 +302,31 @@ def apply(ids, folder, home=None):
     companies, off = [i.split(":", 1)[1] for i in ids if i.startswith("tracker:")], trackers.blocked()
     todo = {c: [h for h in trackers.known_hosts([c]) if h not in off] for c in companies}
     hosts = [h for c in companies for h in todo[c]]
-    if hosts:
+    wall = "mac:firewall" in ids
+    commands = ([trackers.block_command(hosts)] if hosts else []) + ([[actions.FIREWALL, "--setglobalstate", "on"]] if wall else [])
+    if commands:
         try:
-            worked = actions.admin(trackers.block_command(hosts)) and set(hosts) <= trackers.blocked()
+            actions.admin(commands[0] if len(commands) == 1 else ["/bin/sh", "-c", "; ".join(shlex.join(c) for c in commands)])
         except actions.Refused:
-            worked = False
-        if not worked:
-            problems.append("macOS did not allow the blocking, so %s can still be reached." % ", ".join(companies))
+            pass  # cancelled: the checks below say what did not happen
+    if wall:
+        if firewall_on():
+            done.append({"id": "mac:firewall", "text": "Mac firewall turned on", "undo": {"op": "firewall_off", "protect": "mac:firewall"}})
         else:
-            left = still_reachable(hosts)
-            if left:
-                problems.append("%s still answers. A VPN or DNS app may be going around the block." % left[0])
-            done += [{"id": "tracker:" + c, "text": "Blocked %s" % c, "undo": {"op": "unblock", "hosts": todo[c], "protect": "tracker:" + c}} for c in companies if todo[c]]
+            problems.append("The Mac firewall is still off.")
+    if hosts and not set(hosts) <= trackers.blocked():
+        problems.append("macOS did not allow the blocking, so %s can still be reached." % ", ".join(companies))
+    elif hosts:
+        left = still_reachable(hosts)
+        if left:
+            problems.append("%s still answers. A VPN or DNS app may be going around the block." % left[0])
+        done += [{"id": "tracker:" + c, "text": "Blocked %s" % c, "undo": {"op": "unblock", "hosts": todo[c], "protect": "tracker:" + c}} for c in companies if todo[c]]
     return done, problems
 
 
 def news(shown, before):
     """Alerts for things that opened up since the last check, such as after an app update."""
-    fresh = [i for i in open_ids(shown) if i not in before]
     where = {p["id"]: a["name"] for a in shown["apps"] for p in a["parts"]}
-    return ["**%s** %s. Press Protect me to stop it" % (where[i], "can share usage data again" if i.startswith("setting:") else "now carries tracking code from " + i.split(":", 1)[1])
-            for i in fresh]
+    say = {"setting": "can share usage data again", "mac": "has its firewall off again"}
+    return ["**%s** %s. Open Shield to stop it" % (where[i], say.get(i.split(":")[0]) or "now carries tracking code from " + i.split(":", 1)[1])
+            for i in open_ids(shown) if i not in before]

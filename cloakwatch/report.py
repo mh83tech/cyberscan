@@ -4,7 +4,7 @@ import os
 
 from .findings import AREAS
 
-NAME = os.environ.get("CLOAKWATCH_NAME", "Cloakwatch")
+NAME = os.environ.get("CLOAKWATCH_NAME", "CyberScan")
 LABEL = {"fix": "Act on this", "review": "Decide", "info": "Good to know"}
 STYLE = """
 :root{color-scheme:light;--ink:#10231e;--dim:#54675f;--line:#dbe4e0;--bg:#f3f7f5;--fix:#b3261e;--review:#8a5300;--info:#2b6251}

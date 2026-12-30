@@ -15,6 +15,9 @@ ACTIVITY = ('subsystem == "com.apple.controlcenter" AND category == "sensor-indi
             'eventMessage BEGINSWITH "Active activity attributions changed to"')
 
 
+UNFINISHED = "PluginCanceled"
+
+
 def query(predicate, hours):
     """Log entries as dicts, or None if the log could not be read."""
     try:
@@ -57,11 +60,16 @@ def apple_detections(rows):
         except ValueError:
             continue
         status = event.get("status_message") if isinstance(event, dict) else None
-        if status and status not in ("NoThreatDetected", "Success"):
+        if status and status not in ("NoThreatDetected", "Success", UNFINISHED):
             scanner = str(row.get("processImagePath", "")).rsplit("/", 1)[-1]
             found[(scanner, status)] = {"scanner": scanner, "result": re.sub(r"[^\w .-]", "", str(status))[:60],
                                         "when": str(row.get("timestamp", ""))[:16]}
     return list(found.values())
+
+
+def unfinished(rows):
+    """Apple checks that were cancelled. They found nothing, but they did not clear anything either."""
+    return sum('"%s"' % UNFINISHED in row["eventMessage"] for row in rows)
 
 
 def installs(hours):
@@ -79,6 +87,7 @@ def installs(hours):
 def check(hours=24):
     apple, activity = query(XPROTECT, hours), query(ACTIVITY, hours)
     return {"hours": hours, "apple": None if apple is None else apple_detections(apple),
+            "unfinished": unfinished(apple or []),
             "sensors": None if activity is None else sensor_use(activity), "installs": installs(hours)}
 
 

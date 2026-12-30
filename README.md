@@ -1,12 +1,12 @@
-# Cloakwatch
+# CyberScan
 
 **One security check for your Mac, your AI agents and your home network.**
 
-In December 2026, Claude Desktop shipped an encrypted component that collected details about people's computers. It was found because developers took the app apart by hand. Cloakwatch looks for that kind of hidden file in every app you have, and checks again each day for apps that changed.
+In December 2026, Claude Desktop shipped an encrypted component that collected details about people's computers. It was found because developers took the app apart by hand. CyberScan looks for that kind of hidden file in every app you have, and checks again each day for apps that changed.
 
-Free and open source. The checks run on your Mac and Cloakwatch never uploads your files or results. The packages check sends package names and versions to OSV.dev when you ask for it. The home check looks up tracker addresses. It downloads tools only after you say yes.
+Free and open source. The checks run on your Mac and CyberScan never uploads your files or results. The packages check sends package names and versions to OSV.dev when you ask for it. The home check looks up tracker addresses. It downloads tools only after you say yes.
 
-![How Cloakwatch works](assets/how-it-works.gif)
+![How CyberScan works](assets/how-it-works.gif)
 
 ## Use it
 
@@ -29,6 +29,7 @@ Free and open source. The checks run on your Mac and Cloakwatch never uploads yo
 ./run watch daily   # check every day at 9am
 ./run watch allday  # check every hour and whenever an app or startup item changes
 ./run watch         # is it on, did it miss a check, recent alerts
+./run shield --open # which apps can still track you, and the button to stop it
 ./run undo       # reverse what protect did
 ```
 
@@ -57,16 +58,16 @@ Needs macOS and Python 3.9 or newer (part of Apple's free command line tools).
 
 It has no list of names to look for. We ran it on four real Claude Desktop versions:
 
-| Version | Hidden component | Cloakwatch |
+| Version | Hidden component | CyberScan |
 |---|---|---|
 | 19.9903.1 | not there yet | nothing flagged |
 | 19.28495.1 | present | **flagged** |
 | 20.3155.1 | present | **flagged** |
 | 19.39161.8 | removed | nothing flagged |
 
-## Protect me
+## Shield
 
-One button that turns off optional data sharing in the AI tools you have (Claude Code, Codex, Gemini CLI, VS Code, Zed, Cline) and blocks the trackers found inside your apps. Each app then shows **Protected**, **Partly protected** or **Can't block**. Every part can be allowed again on its own.
+One button that turns on the Mac firewall, turns off optional data sharing in the AI tools you have (Claude Code, Codex, Gemini CLI, VS Code, Zed, Cline) and blocks the trackers found inside your apps. Each app then shows **Protected**, **Partly protected** or **Can't block**. Every part can be allowed again on its own.
 
 It uses only the switches each maker documents. It cannot stop reporting that shares an address the app needs, and what you type to an AI still goes to the company that runs it. Turning off Claude Code's usage reports can also stop its Remote Control.
 
@@ -77,7 +78,7 @@ It uses only the switches each maker documents. It cannot stop reporting that sh
 - **It can be evaded** by code that is not encrypted, is scrambled to look like ordinary data, or is downloaded later.
 - **A firewall cannot separate hidden data from normal traffic** when both go to the same company. For that, close the app or block it fully.
 - **It does not replace CrowdStrike, antivirus or updates.** The malware scan looks for what Apple's rules know, when you run it. It does not watch live behaviour all day.
-- **The home check tests your network, not each device.** It cannot see what a TV sent, stop a device that uses its own DNS, or stop a company selling data it already has. Blocking needs a change on your router, which Cloakwatch explains but does not make.
+- **The home check tests your network, not each device.** It cannot see what a TV sent, stop a device that uses its own DNS, or stop a company selling data it already has. Blocking needs a change on your router, which CyberScan explains but does not make.
 - It cannot ask you before an app connects out. macOS only for now.
 
 ## Credits

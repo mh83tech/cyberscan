@@ -1,6 +1,6 @@
 "use strict";
 // Draws the window. All text goes in as text, never as HTML, because app names come from other people's software.
-const AREAS = [["apps", "Apps"], ["agents", "AI agents"], ["startup", "Startup items"], ["protection", "Protection"],
+const AREAS = [["apps", "Apps"], ["agents", "AI agents"], ["startup", "Startup items"], ["protection", "Mac security"],
   ["packages", "Packages"], ["network", "Home network"], ["malware", "Malware"], ["logs", "Activity logs"]];
 const LEVEL = { fix: "Act on this", review: "Decide", info: "Good to know" };
 const INTRO = {
@@ -17,13 +17,13 @@ const ACTIONS = {
   quit: ["Quit app", "quiet", "Quit this app?", "It will be asked to close normally, so you can save your work.", "Quit app"],
   trash: ["Move to Trash", "danger", "Move this app to the Trash?", "Nothing is deleted for good. You can put it back from History.", "Move to Trash"],
   trash_file: ["Move to Trash", "danger", "Move this file to the Trash?", "Nothing is deleted for good. You can put it back from History.", "Move to Trash"],
-  startup_off: ["Turn off", "danger", "Turn this off?", "It stops now and won't start again. If something you use depends on it, that will stop working. You can turn it back on from History.", "Turn off"],
-  fix: ["Fix this setting", "solid", "Change this setting?", "Your current settings file is saved first. You can undo this from History.", "Change setting"],
-  firewall: ["Turn on", "solid", "Turn on the Mac firewall?", "It blocks unexpected incoming connections. macOS will ask for your password.", "Turn on"],
-  dns: ["Block trackers", "solid", "Block known trackers on this Mac?", "This Mac will use AdGuard's free address lookup. AdGuard will see the site names it looks up.", "Block trackers"],
-  guard: ["Turn on guard", "solid", "Turn on the Claude Code guard?", "Claude Code will ask you before it opens saved logins, runs code straight from the internet, deletes your home folder and similar steps. Agents you leave running alone may stop and wait there. It catches common risks, not every one.", "Turn on"],
-  router: ["Block for the whole house", "solid", "Open your router's page?", "The two addresses to paste are copied for you. Your router will ask for its own password.", "Copy and open"],
-  block: ["Block it", "solid", "Block this for every app?", "This Mac will refuse to connect to that company. macOS will ask for your password. If a sign-in stops working, undo it from History.", "Block it"],
+  startup_off: ["Turn off", "danger", "", "It stops now and won't start again. Undo it from History."],
+  fix: ["Fix this setting", "solid", "", "Your old settings are kept. Undo it from History."],
+  firewall: ["Turn on", "solid", "", "macOS will ask for your password."],
+  dns: ["Block trackers", "solid", "", "This Mac will use AdGuard's free address lookup, so AdGuard will see the site names it looks up."],
+  guard: ["Turn on guard", "solid", "", "Agents you leave running alone may stop and wait for you. It catches common risks, not every one."],
+  router: ["Block for the whole house", "solid", "", "Opens your router's page with the two addresses copied. Paste them under DNS."],
+  block: ["Block it", "solid", "", "Blocked for the whole Mac. macOS will ask for your password. If a sign-in stops working, undo it from History."],
   stop: ["Stop it", "danger", "Stop this program?", "It is closed now. Unsaved work in it could be lost.", "Stop it"],
   update: ["Update it", "solid", "Update this now?", "The newest version is installed with its own updater. This can't be undone from here.", "Update"],
   trash_folder: ["Move to Trash", "danger", "Move this to the Trash?", "Nothing is deleted for good. You can put it back from History.", "Move to Trash"],
@@ -31,7 +31,7 @@ const ACTIONS = {
   reveal: ["Show in Finder", "quiet"], ignore: ["Ignore", "quiet"],
 };
 const POINTS = {
-  protect: [["agents", "Data sharing off"], ["protection", "Trackers blocked"], ["history", "Undo any part"]],
+  protect: [["agents", "Data sharing off"], ["network", "Trackers blocked"], ["protection", "Firewall on"]],
   overview: [["agents", "AI agents"], ["apps", "Apps and startup items"], ["malware", "Malware"]],
   apps: [["apps", "Hidden files"], ["logs", "Device tracking"], ["history", "Changes after updates"]],
   agents: [["protection", "Permissions"], ["startup", "Hooks and add-ons"], ["logs", "Hidden instructions"]],
@@ -195,7 +195,7 @@ const list = names => (names.length < 2 ? names.join("") : `${names.slice(0, -1)
 function drawNav() {
   const item = (key, label, badge = "", level = "") => el("button", { on: () => go(key), disabled: Boolean(busy), ...(view === key ? { "aria-current": "page" } : {}) },
     icon(key), el("span", {}, label), badge ? el("span", { class: `count ${level}` }, String(badge)) : null);
-  $("nav").replaceChildren(item("overview", "Overview"), item("protect", "Protect me", stillOpen().length || "", "fix"),
+  $("nav").replaceChildren(item("overview", "Overview"), item("protect", "Shield", stillOpen().length || "", "fix"),
     ...AREAS.map(([key, label]) => {
       const fix = count(live(key), "fix");  // the same number the overview tile shows
       return item(key, label, fix || count(live(key), "review") || "", fix ? "fix" : "");
@@ -206,23 +206,6 @@ function go(where) { view = where; open = null; draw(); $("main").scrollTop = 0;
 
 // A written step is shown only when macOS leaves no button for it.
 const handled = f => f.members.length > 0 || f.actions.some(a => ACTIONS[a] && a !== "reveal" && a !== "ignore");
-// Safe to do together: each one can be undone, and nothing is closed or removed.
-const TOGETHER = ["block", "firewall", "fix"];
-const quick = f => f.actions.find(a => TOGETHER.includes(a));
-async function fixAll() {
-  const todo = live().filter(f => f.level === "fix" && quick(f));
-  if (!(await ask(`Fix ${plural(todo.length, "thing", "things")} now?`, `${todo.map(f => `${ACTIONS[quick(f)][0]}: ${f.title}`).join(". ")}. macOS may ask for your password more than once. You can undo each one from History.`, "Fix now"))) return;
-  await change(async () => {
-    const failed = [];
-    for (const f of todo) {
-      try { await engine("act", { id: f.id, action: quick(f), member: null }); } catch (e) { failed.push(e.message); }
-    }
-    await refresh();
-    const done = todo.length - failed.length;
-    toast(failed.length ? `${done} fixed, ${failed.length} not. ${failed[0]}` : `${plural(done, "thing", "things")} fixed. Undo any of them from History.`, { bad: failed.length > 0 });
-  });
-}
-
 function row(f) {
   const shown = open === f.id;
   const status = f.done ? el("span", { class: "level done" }, "Done") : f.ignored ? el("span", { class: "level none" }, "Ignored")
@@ -232,6 +215,7 @@ function row(f) {
   const button = (action, member) => el("button", { class: ACTIONS[action][1], disabled: changing, on: () => act(f, action, member) }, ACTIONS[action][0]);
   box.append(el("div", { class: "detail" }, el("p", { class: "what" }, f.what), f.done ? el("p", { class: "todo" }, f.done) : handled(f) || f.level === "info" ? null : el("p", { class: "todo" }, f.todo),
     f.done || f.ignored ? null : el("div", { class: "row" }, ...f.actions.filter(a => ACTIONS[a]).map(a => button(a))),
+    f.done || f.ignored ? null : el("p", { class: "hint" }, [...f.actions, ...(f.members.length ? ["startup_off"] : [])].filter(a => ACTIONS[a] && ACTIONS[a][2] === "").map(a => ACTIONS[a][3])[0] || ""),
     ...f.members.map(m => el("div", { class: "member" }, el("span", {}, m.label), m.done ? el("span", { class: "done" }, "Off") : button("startup_off", m))),
     f.evidence.length ? el("div", { class: "evidence" }, ...f.evidence.map(e => el("div", {}, e))) : null));
   return box;
@@ -252,13 +236,12 @@ const header = (key, title, text, buttons) => el("div", { class: "hero compact" 
 function overview() {
   const r = state.result;
   if (!r) return landing("overview", "Know what's on your Mac", "One scan for apps, AI agents and malware.", scan("Scan", () => sweep("full")));
-  const rows = live(), fix = count(rows, "fix"), top = rows.filter(f => f.level === "fix").slice(0, 3), can = rows.filter(f => f.level === "fix" && quick(f)).length;
+  const rows = live(), fix = count(rows, "fix"), top = rows.filter(f => f.level === "fix").slice(0, 3);
   const mode = (key, label) => el("button", { "aria-pressed": String(state.watch === key), disabled: changing, on: () => setWatch(key) }, label);
   return [
-    header("overview", fix ? `${plural(fix, "thing needs", "things need")} your attention` : "Your Mac looks good", fix ? "Fix them here in a click." : "Nothing urgent was found.",
-      [stillOpen().length ? el("button", { class: "solid", on: () => go("protect") }, "Protect me") : null,
-        can ? el("button", { class: stillOpen().length ? "quiet" : "solid", disabled: changing, on: fixAll }, can === fix ? "Fix all" : `Fix ${can} now`) : null,
-        el("button", { class: can || stillOpen().length ? "quiet" : "solid", on: () => sweep("full") }, "Scan again"), small("Check Claude", () => sweep("claude"))]),
+    header("overview", fix ? `${plural(fix, "thing needs", "things need")} your attention` : "Your Mac looks good", stillOpen().length ? "Turn on Shield to stop the tracking in one press." : fix ? "Fix them below." : "Shield is on.",
+      [stillOpen().length ? el("button", { class: "solid", disabled: changing, on: () => { go("protect"); shieldUp(); } }, "Turn on Shield") : null,
+        el("button", { class: stillOpen().length ? "quiet" : "solid", on: () => sweep("full") }, "Scan again"), small("Check Claude", () => sweep("claude"))]),
     ...r.notes.map(n => el("p", { class: "note" }, n)),
     ...(top.length ? [el("div", { class: "first" }, ...stagger(top.map(row)))] : []),
     el("div", { class: "tiles" }, ...stagger(AREAS.map(([key, label]) => {
@@ -300,42 +283,51 @@ function area(key) {
     el("div", { class: "first" }, ...(current.length ? stagger(current.map(row)) : [el("p", {}, "All clear.")])),
     ...(ignored.length ? [el("h2", {}, "Ignored"), ...ignored.map(row)] : [])];
 }
-// Protect me: one button for everything that can safely be switched off or blocked.
+// Shield: one button for everything that can be switched off or blocked and undone later.
 const VERDICT = { open: ["fix", "Not protected"], partly: ["review", "Partly protected"], cant: ["none", "Can't block"], allowed: ["none", "Allowed by you"], protected: ["clear", "Protected"] };
+const WORDS = { tracker: { open: "not blocked", protected: "blocked", on: "Block", off: "Allow" }, setting: { open: "on", protected: "off", on: "Turn off", off: "Allow" }, mac: { open: "off", protected: "on", on: "Turn on", off: "Turn off" } };
+let finished = null;
 const guarded = () => state.protect || { on: false, scanned: false, apps: [], costs: [], pages: [] };
 function stillOpen() { return [...new Set(guarded().apps.flatMap(a => a.parts.filter(p => p.state === "open").map(p => p.id)))]; }
-async function protectMe(only = null) {
-  const p = guarded(), ids = only ? [only.id] : stillOpen(), blocks = ids.some(i => i.startsWith("tracker:")), settings = ids.some(i => i.startsWith("setting:"));
-  const text = [settings && "Turns off optional data sharing in your AI tools. Restart them afterwards.",
-    blocks && "Blocks the trackers found, for the whole Mac. macOS will ask for your password.",
-    settings && p.costs.length && !only && `${p.costs.join(". ")}.`,
-    "You can undo any part."].filter(Boolean).join(" ");
-  if (!(await ask(only ? `Protect this again?` : "Protect this Mac?", text, "Protect me"))) return;
-  await change(async () => {
-    const done = await engine("protect", only ? { only: only.id } : {});
-    await refresh();
-    toast(done.text, { bad: done.problems > 0 });
-  });
-}
-async function allowAgain(app, part) {
-  if (!(await ask(`Allow this again?`, `${part.text}. ${part.id.startsWith("tracker:") ? "It is unblocked for every app. macOS will ask for your password." : `${app.name} goes back to its old setting.`}`, "Allow"))) return;
-  await change(async () => { const done = await engine("allow", { id: part.id }); await refresh(); toast(done.text); });
+const shieldUp = (only = null) => change(async () => {
+  const done = await engine("protect", only ? { only: only.id } : {});
+  finished = done.done;
+  await refresh();
+  if (only || finished.problems.length) toast(done.text, { bad: done.problems > 0 });
+});
+const allowAgain = part => change(async () => { const done = await engine("allow", { id: part.id }); finished = null; await refresh(); toast(done.text); });
+const restartApp = name => change(async () => {
+  const done = await engine("restart", { name });
+  finished.restart = finished.restart.filter(n => n !== name);
+  toast(done.text);
+});
+function finishCard() {
+  const f = finished;
+  if (!f || !(f.trackers || f.tools.length || f.firewall)) return null;
+  const did = [f.trackers && `${plural(f.trackers, "tracker", "trackers")} blocked`, f.tools.length && `${list(f.tools)} stopped sharing usage data`, f.firewall && "firewall on"].filter(Boolean).join(", ");
+  const sessions = f.tools.filter(t => ["Claude Code", "Codex", "Gemini CLI"].includes(t));
+  return el("div", { class: "card" }, el("b", {}, f.problems.length ? "Some things did not work" : "What changed"), el("p", {}, `${did[0].toUpperCase()}${did.slice(1)}.`), ...f.problems.map(t => el("p", {}, t)),
+    sessions.length ? el("p", {}, `Applies to ${list(sessions)} from your next session.`) : null,
+    ...f.restart.map(n => el("div", { class: "member" }, el("span", {}, `${n} is open. Restart it to finish.`), el("button", { class: "quiet", disabled: changing, on: () => restartApp(n) }, "Restart"))));
 }
 function protectRow(app) {
   const shown = open === `p-${app.name}`, [level, words] = VERDICT[app.verdict];
-  const box = el("div", { class: "item" }, el("button", { "aria-expanded": String(shown), on: () => { open = shown ? null : `p-${app.name}`; draw(); } }, el("b", {}, app.name), el("span", { class: `level ${level}` }, words)));
-  if (shown) box.append(el("div", { class: "detail" }, ...app.parts.map(p => el("div", { class: "member" },
-    el("span", {}, p.state === "cant" ? p.text : `${p.text}: ${{ open: p.id.startsWith("tracker:") ? "can be reached" : "on", protected: p.id.startsWith("tracker:") ? "blocked" : "off", allowed: "allowed by you" }[p.state]}`),
-    !p.fixable ? null : p.state === "protected" ? el("button", { class: "quiet", disabled: changing, on: () => allowAgain(app, p) }, "Allow")
-      : el("button", { class: "solid", disabled: changing, on: () => protectMe(p) }, p.id.startsWith("tracker:") ? "Block" : "Turn off")))));
+  const box = el("div", { class: "item" }, el("button", { "aria-expanded": String(shown), on: () => { open = shown ? null : `p-${app.name}`; draw(); } }, el("b", {}, app.copies > 1 ? `${app.name} (${app.copies} copies)` : app.name), el("span", { class: `level ${level}` }, words)));
+  if (shown) box.append(el("div", { class: "detail" }, ...app.parts.map(p => {
+    const w = WORDS[p.id.split(":")[0]];
+    return el("div", { class: "member" }, el("span", {}, p.state === "cant" ? p.text : `${p.text}: ${w[p.state] || "allowed by you"}`),
+      !p.fixable ? null : p.state === "protected" ? el("button", { class: "quiet", disabled: changing, on: () => allowAgain(p) }, w.off) : el("button", { class: "solid", disabled: changing, on: () => shieldUp(p) }, w.on));
+  })));
   return box;
 }
 function protectView() {
-  const p = guarded(), n = stillOpen().length;
-  if (!p.scanned) return landing("protect", "Use your apps without being tracked", "Scan first, then protect everything with one button.", scan("Scan", () => sweep("full")));
+  const p = guarded(), ids = stillOpen(), n = ids.length;
+  if (!p.scanned) return landing("protect", "Use your apps without being tracked", "Scan first, then turn on Shield.", scan("Scan", () => sweep("full")));
   const page = x => el("div", { class: "member" }, el("span", {}, `${x.name}: ${x.text.toLowerCase()}`), el("button", { class: "quiet", on: () => engine("page", { id: x.id }).catch(e => toast(e.message, { bad: true })) }, "Open"));
-  return [header("protect", n ? "Stop the tracking in your apps" : "You're protected", n ? `${plural(n, "thing", "things")} can be turned off or blocked now.` : "Everything we can turn off or block is taken care of.",
-    [n ? el("button", { class: "solid", disabled: changing, on: () => protectMe() }, "Protect me") : null, el("button", { class: "quiet", on: () => sweep("full") }, "Scan again")]),
+  const hint = [ids.some(i => !i.startsWith("setting:")) && "macOS will ask for your password once.", ...p.costs.map(c => `${c}.`), "You can undo any part below."].filter(Boolean).join(" ");
+  return [header("protect", n ? "Stop the tracking in your apps" : "Shield is on", n ? `${plural(n, "thing", "things")} to turn off or block.` : "Everything we can turn off or block is taken care of.",
+    [n ? el("button", { class: "solid", disabled: changing, on: () => shieldUp() }, changing ? "Working" : "Turn on Shield") : null, el("button", { class: "quiet", disabled: changing, on: () => sweep("full") }, "Scan again")]),
+    ...(n ? [el("p", { class: "note" }, hint)] : []), ...[finishCard()].filter(Boolean),
     el("div", { class: "first" }, ...stagger(p.apps.map(protectRow))),
     ...(p.pages.length ? [el("h2", {}, "Only you can change these"), ...p.pages.map(page)] : []),
     el("p", { class: "note" }, "What you type to an AI still goes to the company that runs it. Some browsers can go around the blocking.")];
@@ -384,4 +376,5 @@ function draw() {
   if (busy) drawProgress();
 }
 draw();
-refresh().catch(e => toast(e.message, { bad: true }));
+// The first time it opens, it scans by itself. Scanning only reads.
+refresh().then(() => { if (!state.result && !window.testEngine) sweep("full"); }).catch(e => toast(e.message, { bad: true }));

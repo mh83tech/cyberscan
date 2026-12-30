@@ -42,12 +42,14 @@ CAPABILITIES = {
     "debugger detection": rb"P_TRACED|inspector\.url\(\)|CheckRemoteDebuggerPresent",
 }
 CAP_RE = {k: re.compile(v) for k, v in CAPABILITIES.items()}
+# The longest plain word in each alternative. If none is in the file, the pattern cannot match.
+CAP_WORDS = {k: [max(re.findall(rb"[A-Za-z/-]{4,}", part), key=len) for part in v.split(b"|")] for k, v in CAPABILITIES.items()}
 # Compressed tables from public libraries, matched by exact content so the name cannot be borrowed.
 KNOWN_PUBLIC = {
     "90b02ee1703d7e9c3caf8721e425bbaac14222153f143e63efdf0ecb26c76daa",  # unicode-properties
     "ca8d200ef8da765eecfb22ce8b4e0a79e26193b37b1551906f6b69cedd12c7e5",  # brotli
 }
-B64_RE = re.compile(rb"[A-Za-z0-9+/]{8192,}={0,2}")
+B64_RE = re.compile(rb"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{8192,}={0,2}")
 
 
 def entropy(data):
@@ -251,7 +253,7 @@ def scan_files(app):
             result["files"] += 1
             if is_code(name, data):
                 for cap, pattern in CAP_RE.items():
-                    if cap not in caps and pattern.search(data):
+                    if cap not in caps and any(w in data for w in CAP_WORDS[cap]) and pattern.search(data):
                         caps[cap] = name
                 if single or name.endswith(CODE_EXT[:3]):
                     for match in B64_RE.finditer(data):

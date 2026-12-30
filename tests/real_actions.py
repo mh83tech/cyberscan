@@ -58,6 +58,15 @@ try:
             break
         time.sleep(0.5)
     expect("test app is open", actions.main_running(APP))
+    before = actions.processes(APP)
+    entry = {"name": "Sweep Self Test", "id": LABEL + ".app", "path": APP, "trackers": [{"company": "Sift", "kind": "device", "hosts": [], "files": []}]}
+    api.write("state.json", {"engine": api.__version__, "alerts": [], "apps": {APP: entry}})
+    api.restart("Sweep Self Test")
+    for _ in range(20):
+        if actions.main_running(APP):
+            break
+        time.sleep(0.5)
+    expect("restart closes it and opens it again", actions.main_running(APP) and actions.processes(APP) != before)
     row = findings.make("apps", "review", "Self test", "w", "d", "k", ["quit", "trash", "ignore"], target={"path": APP})
     api.finish(api.pack("full", [row], [], [], ["apps"]))
     try:

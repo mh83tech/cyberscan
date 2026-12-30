@@ -9,6 +9,14 @@ A free, open-source security check for your Mac, your AI agents and your home ne
 
 <p align="center"><img src="assets/screens/overview.webp" width="760" alt="CyberScan overview after a scan"></p>
 
+**Using Claude Code, Codex or Cursor?** Tell your agent:
+
+```
+Read SKILL.md at github.com/outsourc-e/cyberscan and secure my Mac
+```
+
+It scans, explains what it finds in plain words, and asks you before it changes anything. Shield's button is always yours to press.
+
 ## Why it exists
 
 In December 2026, Claude Desktop shipped an encrypted component that collected details about people's computers. It was found because developers took the app apart by hand.
@@ -72,7 +80,7 @@ Needs macOS and Python 3.9 or newer (part of Apple's free command line tools). C
 ```
 
 
-**Using an AI agent?** Tell it: *"Read SKILL.md in this repo, run the scan, and explain what it finds. Then run the daily check every day at 9am."*
+**Using an AI agent?** Tell it: *"Read SKILL.md at github.com/outsourc-e/cyberscan and secure my Mac. Then run the daily check every day at 9am."*
 
 ## What it does
 

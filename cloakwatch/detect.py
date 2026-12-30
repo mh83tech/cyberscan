@@ -227,6 +227,14 @@ def app_info(app):
 
 
 def scan_app(app):
+    """Hidden files, plus known fingerprinting and tracking code."""
+    from . import trackers
+    result = scan_files(app)
+    result["trackers"] = [] if result.get("skipped") else trackers.find(app, result.get("id") or "")
+    return result
+
+
+def scan_files(app):
     result = app_info(app)
     single = not app.endswith(".app")
     if single:

@@ -68,6 +68,48 @@ def from_app(a):
     return out
 
 
+def from_trackers(apps):
+    """One finding per company, across every app that carries its code."""
+    from . import trackers
+    out, groups, off = [], {}, trackers.blocked()
+    for a in apps:
+        for t in a.get("trackers") or []:
+            groups.setdefault((t["kind"], t["company"]), []).append((a, t))
+    usage = {}
+    for (kind, company), rows in sorted(groups.items()):
+        if kind == "usage":
+            usage[company] = rows
+            continue
+        hosts = trackers.known_hosts([company])
+        stopped = bool(hosts) and all(h in off for h in hosts)
+        names = sorted({a["name"] for a, _ in rows})
+        who = names[0] if len(names) == 1 else "%s and %d other app%s" % (names[0], len(names) - 1, "" if len(names) == 2 else "s")
+        if kind == "device":
+            title = "%s can fingerprint this Mac (%s)" % (who, company)
+            what = ("It carries code that can recognise your Mac again from details like your screen, time zone and graphics. "
+                    "Companies often use it against fraud. Finding the code does not show what was sent.")
+        else:
+            title = "%s can record what you do in it (%s)" % (who, company)
+            what = "It carries code that can replay your clicks and typing inside that app. Finding the code does not show what was sent."
+        if stopped:
+            title = "%s is blocked on this Mac" % company
+        out.append(make("apps", "info" if stopped else "fix" if hosts else "review", title, what,
+                        "Blocked." if stopped else "Block it." if hosts else "It has no address of its own to block. Quit or remove the app to stop it.",
+                        "tracker|%s|%s" % (company, ",".join(names)), ([] if stopped else ["block"] if hosts else ["quit", "trash"]) + ["ignore"],
+                        ["%s: %s" % (a["name"], f) for a, t in rows for f in t["files"]][:8] + sorted({h for _, t in rows for h in t["hosts"]}),
+                        target={"companies": [company], "path": rows[0][0]["path"], "bundle_id": rows[0][0]["id"]}))
+    if usage:
+        stopped = all(h in off for h in trackers.known_hosts(usage))
+        names = sorted({a["name"] for rows in usage.values() for a, _ in rows})
+        out.append(make("apps", "info", "Usage tracking is blocked in %d apps" % len(names) if stopped else "%d app%s can report how you use %s" % (
+                            len(names), "" if len(names) == 1 else "s", "it" if len(names) == 1 else "them"),
+                        "They carry code from %s." % ", ".join(sorted(usage)), "Blocked." if stopped else "Block it if you want.",
+                        "usage|" + ",".join(names + sorted(usage)), ([] if stopped else ["block"]) + ["ignore"],
+                        ["%s: %s" % (n, ", ".join(sorted(c for c, rows in usage.items() if any(a["name"] == n for a, _ in rows)))) for n in names][:14],
+                        target={"companies": sorted(usage)}))
+    return out
+
+
 def from_agents(result):
     out = []
     groups = {}
@@ -112,7 +154,7 @@ def from_startup(items):
 def from_connections(rows):
     return [make("startup", "fix" if "temporary" in " ".join(c["reasons"]) else "review",
                  "%s is online and needs a look" % os.path.basename(c["program"]), "Reason: %s." % "; ".join(c["reasons"]),
-                 "Find out what started it. Developer tools are often unsigned.", "online|" + c["program"], ["reveal", "ignore"],
+                 "Find out what started it. Developer tools are often unsigned.", "online|" + c["program"], ["stop", "reveal", "ignore"],
                  [c["program"], "Talking to " + ", ".join(c["destinations"][:4])], target={"path": c["program"]})
             for c in rows if c["reasons"]]
 
@@ -124,7 +166,7 @@ def from_packages(result):
             out.append(make("packages", "fix", "%s %s is listed as malicious" % (h["name"], h["version"]),
                             "This version was reported as malware on OSV.dev.",
                             "Remove it, then change any passwords and keys this Mac had access to.",
-                            "bad|%s|%s|%s" % (h["ecosystem"], h["name"], h["version"]), ["reveal", "ignore"],
+                            "bad|%s|%s|%s" % (h["ecosystem"], h["name"], h["version"]), ["trash_folder", "reveal", "ignore"],
                             ["%s %s" % (i["id"], i["summary"]) for i in h["issues"][:8]] + [h["path"]], target={"path": h["path"]}))
         else:
             groups.setdefault(h["owner"], []).append(h)
@@ -139,9 +181,9 @@ def from_packages(result):
         rows = sorted(hits, key=lambda h: h["worst"] not in ("CRITICAL", "HIGH"))
         out.append(make("packages", "review" if serious else "info", title,
                         "Most of these only matter in certain setups. Updating is the simple fix.", todo,
-                        "%s|%s" % (name, ",".join("%s@%s" % (h["name"], h["version"]) for h in hits)), ["reveal", "ignore"],
+                        "%s|%s" % (name, ",".join("%s@%s" % (h["name"], h["version"]) for h in hits)), ["update", "reveal", "ignore"],
                         ["%s %s: %d known, worst is %s" % (h["name"], h["version"], len(h["issues"]), h["worst"].lower()) for h in rows[:12]]
-                        + [hits[0]["path"]], target={"path": hits[0]["path"]}))
+                        + [hits[0]["path"]], target={"path": hits[0]["path"], "owner": name}))
     out.append(make("packages", "info", "%d packages and extensions checked" % result["checked"],
                     "Checked by name and version against OSV.dev. Packages inside single projects are not included.", "Nothing to do.", "done"))
     return out
@@ -160,7 +202,7 @@ def from_protection(rows, dns_ready):
     for p in rows:
         if p["on"] or p["name"] == "Outgoing firewall":
             continue
-        action = {"Incoming firewall": ["firewall"]}.get(p["name"], [])
+        action = {"Incoming firewall": ["firewall"], "Disk encryption (FileVault)": ["filevault"], "App checks (Gatekeeper)": ["gatekeeper"]}.get(p["name"], [])
         out.append(make("protection", "fix", "%s is off" % p["name"], "Your Mac has this built in, but it is not switched on.",
                         "Turn it on." if action else "Fix: " + p["fix"], p["name"], action + ["ignore"]))
     if dns_ready:
@@ -217,7 +259,7 @@ def from_malware(result):
     if result["blocked"]:
         names = [os.path.basename(p) or p for p in result["blocked"]]
         out.append(make("malware", "review", "%s could not be checked" % " and ".join(names), "macOS did not allow this app to look there.",
-                        "Open System Settings > Privacy & Security > Files and Folders, allow it, then scan again.", "blocked|" + ",".join(names), ["ignore"],
+                        "Open System Settings > Privacy & Security > Files and Folders, allow it, then scan again.", "blocked|" + ",".join(names), ["access", "ignore"],
                         result["blocked"]))
     out.append(make("malware", "info", "%s programs, scripts and downloads checked" % format(result["files"], ","),
                     "%d could not be read or were too large." % result["unread"] if result["unread"] else "Checked with Apple's malware rules, version %s." % result["rules"],

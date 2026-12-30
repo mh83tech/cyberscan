@@ -23,11 +23,16 @@ const ACTIONS = {
   dns: ["Block trackers", "solid", "Block known trackers on this Mac?", "This Mac will use AdGuard's free address lookup. AdGuard will see the site names it looks up.", "Block trackers"],
   guard: ["Turn on guard", "solid", "Turn on the Claude Code guard?", "Claude Code will ask you before it opens saved logins, runs code straight from the internet, deletes your home folder and similar steps. Agents you leave running alone may stop and wait there. It catches common risks, not every one.", "Turn on"],
   router: ["Block for the whole house", "solid", "Open your router's page?", "The two addresses to paste are copied for you. Your router will ask for its own password.", "Copy and open"],
+  block: ["Block it", "solid", "Block this for every app?", "This Mac will refuse to connect to that company. macOS will ask for your password. If a sign-in stops working, undo it from History.", "Block it"],
+  stop: ["Stop it", "danger", "Stop this program?", "It is closed now. Unsaved work in it could be lost.", "Stop it"],
+  update: ["Update it", "solid", "Update this now?", "The newest version is installed with its own updater. This can't be undone from here.", "Update"],
+  trash_folder: ["Move to Trash", "danger", "Move this to the Trash?", "Nothing is deleted for good. You can put it back from History.", "Move to Trash"],
+  filevault: ["Turn on", "solid"], gatekeeper: ["Turn on", "solid"], access: ["Allow access", "solid"],
   reveal: ["Show in Finder", "quiet"], ignore: ["Ignore", "quiet"],
 };
 const POINTS = {
   overview: [["agents", "AI agents"], ["apps", "Apps and startup items"], ["malware", "Malware"]],
-  apps: [["apps", "Hidden files"], ["protection", "Unconfirmed makers"], ["history", "Changes after updates"]],
+  apps: [["apps", "Hidden files"], ["logs", "Device tracking"], ["history", "Changes after updates"]],
   agents: [["protection", "Permissions"], ["startup", "Hooks and add-ons"], ["logs", "Hidden instructions"]],
   startup: [["startup", "Startup items"], ["network", "Programs online now"], ["history", "Turn off, and undo"]],
   protection: [["protection", "Firewall"], ["logs", "Disk encryption"], ["network", "Tracker blocking"]],
@@ -197,6 +202,25 @@ function drawNav() {
 }
 function go(where) { view = where; open = null; draw(); $("main").scrollTop = 0; }
 
+// A written step is shown only when macOS leaves no button for it.
+const handled = f => f.members.length > 0 || f.actions.some(a => ACTIONS[a] && a !== "reveal" && a !== "ignore");
+// Safe to do together: each one can be undone, and nothing is closed or removed.
+const TOGETHER = ["block", "firewall", "fix"];
+const quick = f => f.actions.find(a => TOGETHER.includes(a));
+async function fixAll() {
+  const todo = live().filter(f => f.level === "fix" && quick(f));
+  if (!(await ask(`Fix ${plural(todo.length, "thing", "things")} now?`, `${todo.map(f => `${ACTIONS[quick(f)][0]}: ${f.title}`).join(". ")}. macOS may ask for your password more than once. You can undo each one from History.`, "Fix now"))) return;
+  await change(async () => {
+    const failed = [];
+    for (const f of todo) {
+      try { await engine("act", { id: f.id, action: quick(f), member: null }); } catch (e) { failed.push(e.message); }
+    }
+    await refresh();
+    const done = todo.length - failed.length;
+    toast(failed.length ? `${done} fixed, ${failed.length} not. ${failed[0]}` : `${plural(done, "thing", "things")} fixed. Undo any of them from History.`, { bad: failed.length > 0 });
+  });
+}
+
 function row(f) {
   const shown = open === f.id;
   const status = f.done ? el("span", { class: "level done" }, "Done") : f.ignored ? el("span", { class: "level none" }, "Ignored")
@@ -204,7 +228,7 @@ function row(f) {
   const box = el("div", { class: "item" }, el("button", { "aria-expanded": String(shown), on: () => { open = shown ? null : f.id; draw(); } }, el("b", {}, f.title), status));
   if (!shown) return box;
   const button = (action, member) => el("button", { class: ACTIONS[action][1], disabled: changing, on: () => act(f, action, member) }, ACTIONS[action][0]);
-  box.append(el("div", { class: "detail" }, el("p", {}, f.what), el("p", { class: "todo" }, f.done || f.todo),
+  box.append(el("div", { class: "detail" }, el("p", { class: "what" }, f.what), f.done ? el("p", { class: "todo" }, f.done) : handled(f) || f.level === "info" ? null : el("p", { class: "todo" }, f.todo),
     f.done || f.ignored ? null : el("div", { class: "row" }, ...f.actions.filter(a => ACTIONS[a]).map(a => button(a))),
     ...f.members.map(m => el("div", { class: "member" }, el("span", {}, m.label), m.done ? el("span", { class: "done" }, "Off") : button("startup_off", m))),
     f.evidence.length ? el("div", { class: "evidence" }, ...f.evidence.map(e => el("div", {}, e))) : null));
@@ -221,16 +245,17 @@ const landing = (key, title, text, button, ...extra) => [el("div", { class: "lan
   el("div", { class: "dock" }, button))];
 // Every section opens the same way: a title, one short line and three things it covers.
 const header = (key, title, text, buttons) => el("div", { class: "hero compact" },
-  el("div", {}, el("h1", {}, title), el("p", {}, text), points(key), el("div", { class: "row" }, ...buttons)), art(key));
+  el("div", {}, el("h1", {}, title), el("p", {}, text), points(key), el("div", { class: "row" }, ...buttons.filter(Boolean))), art(key));
 
 function overview() {
   const r = state.result;
   if (!r) return landing("overview", "Know what's on your Mac", "One scan for apps, AI agents and malware.", scan("Scan", () => sweep("full")));
-  const rows = live(), fix = count(rows, "fix"), top = rows.filter(f => f.level === "fix").slice(0, 3);
+  const rows = live(), fix = count(rows, "fix"), top = rows.filter(f => f.level === "fix").slice(0, 3), can = rows.filter(f => f.level === "fix" && quick(f)).length;
   const mode = (key, label) => el("button", { "aria-pressed": String(state.watch === key), disabled: changing, on: () => setWatch(key) }, label);
   return [
     header("overview", fix ? `${plural(fix, "thing needs", "things need")} your attention` : "Your Mac looks good", fix ? "Fix them here in a click." : "Nothing urgent was found.",
-      [el("button", { class: "solid", on: () => sweep("full") }, "Scan again"), small("Check Claude", () => sweep("claude")), small("Open report", openReport)]),
+      [can ? el("button", { class: "solid", disabled: changing, on: fixAll }, can === fix ? "Fix all" : `Fix ${can} now`) : null,
+        el("button", { class: can ? "quiet" : "solid", on: () => sweep("full") }, "Scan again"), small("Check Claude", () => sweep("claude")), small("Open report", openReport)]),
     ...r.notes.map(n => el("p", { class: "note" }, n)),
     ...(top.length ? [el("div", { class: "first" }, ...stagger(top.map(row)))] : []),
     el("div", { class: "tiles" }, ...stagger(AREAS.map(([key, label]) => {

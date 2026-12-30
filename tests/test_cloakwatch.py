@@ -12,7 +12,7 @@ import zlib
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from cloakwatch import actions, agents, api, brief, cli, detect, findings, guard, home, logs, malware, packages, report, system, tools
+from cloakwatch import actions, agents, api, brief, cli, detect, findings, guard, home, logs, malware, packages, report, system, tools, trackers
 
 
 def asar(files):
@@ -616,6 +616,59 @@ class Router(unittest.TestCase):
                     with self.assertRaises((actions.Refused, ValueError)):
                         actions.perform(row, "router", None, "/x")
                     run.assert_not_called()
+
+
+class Trackers(unittest.TestCase):
+    def app(self, text, name="Demo"):
+        return make_app(tempfile.mkdtemp(), "1", {"main.js": text}, name)
+
+    def test_sift_in_readable_code_is_caught(self):
+        r = detect.scan_app(self.app(b'const x = {siftCdnHost:"s-cdn.anthropic.com"}'))
+        self.assertEqual([(t["company"], t["kind"]) for t in r["trackers"]], [("Sift", "device")])
+        with mock.patch.object(trackers, "blocked", lambda: set()):
+            row = findings.from_trackers([r])[0]
+        self.assertEqual((row["level"], row["actions"][0]), ("fix", "block"))
+        with mock.patch.object(trackers, "blocked", lambda: set(trackers.known_hosts(["Sift"]))):
+            self.assertEqual(findings.from_trackers([r])[0]["level"], "info")
+
+    def test_lookalikes_lists_and_browsers_are_not_flagged(self):
+        self.assertEqual(detect.scan_app(self.app(b'"xcdn.sift.com" "cdn.sift.community" "glistening"'))["trackers"], [])
+        every = " ".join(hosts[0] for _, _, hosts in trackers.KNOWN).encode()
+        self.assertEqual(detect.scan_app(self.app(every))["trackers"], [])
+        self.assertEqual(trackers.find(self.app(b'"cdn.sift.com"'), "org.mozilla.firefox"), [])
+
+    def test_named_check_without_an_address(self):
+        r = detect.scan_app(self.app(b"function umber_finch() {}"))
+        row = findings.from_trackers([r])[0]
+        self.assertNotIn("block", row["actions"])
+
+    def test_update_that_adds_a_tracker_alerts(self):
+        old = {"name": "A", "version": "1", "trackers": []}
+        new = {"name": "A", "version": "2", "trackers": [{"company": "Sift", "kind": "device"}]}
+        with mock.patch.object(cli, "file_changes", lambda a, b: []):
+            self.assertEqual(len(cli.describe_changes(old, new)), 1)
+            self.assertEqual(cli.describe_changes({"name": "A", "version": "1"}, new), [])
+
+    def test_block_and_undo_leave_the_rest_of_the_file_alone(self):
+        path = os.path.join(tempfile.mkdtemp(), "hosts")
+        before = "127.0.0.1 localhost\n0.0.0.0 mine.example\n0.0.0.0 cdn.sift.com"
+        with open(path, "w") as f:
+            f.write(before)
+        with mock.patch.object(trackers, "HOSTS", path), mock.patch.object(trackers, "REFRESH", "true"), \
+                mock.patch.object(actions, "admin", lambda c: subprocess.run(c).returncode == 0):
+            text, undo = actions.block({"companies": ["Sift"]})
+            self.assertNotIn("cdn.sift.com", undo["hosts"])  # the person's own line is not ours to undo
+            self.assertTrue(set(trackers.known_hosts(["Sift"])) <= trackers.blocked())
+            with self.assertRaises(actions.Refused):
+                actions.block({"companies": ["Sift"]})
+            actions.reverse(undo)
+            with open(path) as f:
+                self.assertEqual(f.read().rstrip("\n"), before)
+
+    def test_refused_password_is_not_a_block(self):
+        with mock.patch.object(trackers, "blocked", lambda: set()), mock.patch.object(actions, "admin", lambda c: False), \
+                self.assertRaises(actions.Refused):
+            actions.block({"companies": ["Sift"]})
 
 
 if __name__ == "__main__":

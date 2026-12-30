@@ -57,7 +57,7 @@ def pack(scope, rows, apps, changes, areas, notes=()):
     return {"scope": scope, "scope_name": SCOPES[scope], "at": time.strftime("%Y-%m-%d %H:%M"), "version": __version__,
             "areas": areas, "findings": rows, "changes": [c.replace("*", "").replace("`", "") for c in changes], "notes": list(notes),
             "checked": [{"name": a["name"], "version": a["version"], "signer": a["signer"],
-                         "result": "Made by Apple" if a.get("skipped") else {"ok": "Clear", "bad": "Review", "unsure": "Review"}[cli.grade(a)]}
+                         "result": "Made by Apple" if a.get("skipped") else "Tracking code" if a.get("trackers") and cli.grade(a) == "ok" else {"ok": "Clear", "bad": "Review", "unsure": "Review"}[cli.grade(a)]}
                         for a in apps]}
 
 
@@ -75,13 +75,13 @@ def sweep(scope="full", tell=lambda e: None):
     if scope == "claude":
         agent["findings"] = [f for f in agent["findings"] if f["tool"].startswith("Claude")]
         for a in apps:
-            clear = not a["locked"] and not a["errors"] and a["files"]
-            notes.append("%s %s: %s" % (a["name"], a["version"], "no hidden component found." if clear else "see the findings below."))
+            clear = not a["locked"] and not a["errors"] and a["files"] and not any(t["kind"] != "usage" for t in a.get("trackers", []))
+            notes.append("%s %s: %s" % (a["name"], a["version"], "no hidden files or device tracking found." if clear else "see the findings below."))
         if not any(a["path"].endswith(".app") for a in apps):
             notes.append("Claude Desktop is not installed on this Mac.")
         if not any(not a["path"].endswith(".app") for a in apps):
             notes.append("Claude Code was not found on this Mac.")
-    rows = [f for a in apps for f in findings.from_app(a)] + findings.from_agents(agent) + findings.from_guard(actions.guard_state(cli.HOME))
+    rows = [f for a in apps for f in findings.from_app(a)] + findings.from_agents(agent) + findings.from_guard(actions.guard_state(cli.HOME)) + findings.from_trackers(apps)
     areas = ["apps", "agents"]
     if scope == "full":
         tell({"event": "stage", "name": "Checking startup items and connections"})
@@ -209,7 +209,7 @@ def act(ident, action, member=None):
         history.append({"n": max([h["n"] for h in history] or [0]) + 1, "at": time.strftime("%Y-%m-%d %H:%M"), "text": text,
                         "undo": undo, "undone": False})
         write("history.json", history)
-    if action not in ("ignore", "reveal", "quit", "router"):
+    if action not in ("ignore", "reveal", "quit", "router", "filevault", "gatekeeper", "access"):
         if member:
             for m in finding["members"]:
                 if m["id"] == member:

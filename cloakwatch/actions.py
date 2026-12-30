@@ -8,6 +8,7 @@ import plistlib
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import time
@@ -306,6 +307,100 @@ def install_copy(folder):
     return root
 
 
+PANES = {"filevault": "FileVault", "gatekeeper": "General", "access": "Privacy_FilesAndFolders"}
+EDITORS = {".vscode": "Visual Studio Code.app/Contents/Resources/app/bin/code", ".cursor": "Cursor.app/Contents/Resources/app/bin/cursor",
+           ".windsurf": "Windsurf.app/Contents/Resources/app/bin/windsurf"}
+
+
+def block(target):
+    from . import trackers
+    off = trackers.blocked()
+    hosts = [h for h in trackers.known_hosts(target.get("companies", [])) if h not in off]
+    if not hosts:
+        raise Refused("That is already blocked.")
+    if not admin(trackers.block_command(hosts)) or not set(hosts) <= trackers.blocked():
+        raise Refused("macOS did not allow the change, so nothing is blocked.")
+    return "Blocked %s for every app on this Mac. Restart the app to be sure." % ", ".join(target["companies"]), {"op": "unblock", "hosts": hosts}
+
+
+def unblock(hosts):
+    from . import trackers
+    if not admin(trackers.unblock_command(hosts)) or set(hosts) & trackers.blocked():
+        raise Refused("macOS did not allow the change, so it is still blocked.")
+
+
+def stop_program(target):
+    """End one program that is online, by its exact path."""
+    _, out = run("/bin/ps", "-xo", "pid=,comm=")
+    pids = [int(p) for p, path in re.findall(r"^\s*(\d+)\s+(.+)$", out, re.M) if path == target["path"] and int(p) != os.getpid()]
+    if not pids:
+        raise Refused("It isn't running any more.")
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    time.sleep(1.5)
+    _, out = run("/bin/ps", "-xo", "pid=,comm=")
+    left = [p for p, path in re.findall(r"^\s*(\d+)\s+(.+)$", out, re.M) if path == target["path"]]
+    if left:
+        raise Refused("It is still running, or something started it again. Look for it under Startup items.")
+    return "Stopped %s." % os.path.basename(target["path"]), None
+
+
+def put_in_trash(path):
+    home = os.path.expanduser("~")
+    if not os.path.isdir(path) or os.path.islink(path) or not path.startswith((home + "/", "/opt/homebrew/lib/", "/usr/local/lib/")):
+        raise Refused("That folder is no longer where it was. Scan again.")
+    to = os.path.join(home, ".Trash", "%s %d" % (os.path.basename(path), time.time_ns()))
+    try:
+        os.rename(path, to)
+    except OSError:
+        raise Refused("macOS did not allow it, so nothing was moved.")
+    return {"op": "restore", "from": to, "to": path}
+
+
+def update(target):
+    """Update the tool that brought a package in, with that tool's own updater."""
+    path, name, home = target["path"], str(target.get("owner", "")), os.path.expanduser("~")
+    if "/.npm/_npx/" in path:
+        return "Cleared the old npx downloads. Fresh copies are fetched when needed.", put_in_trash(home + "/.npm/_npx")
+    if not re.match(r"^(@[\w.-]+/)?[\w][\w.-]*(/[\w.-]+)?$", name):
+        raise Refused("That name could not be checked, so nothing was updated.")
+    before, where = None, None
+    editor = next((cli for key, cli in EDITORS.items() if path.startswith("%s/%s/extensions/" % (home, key))), None)
+    if editor:
+        where = next((d + "/" + editor for d in APP_FOLDERS if os.path.exists(d + "/" + editor)), None)
+        command = [where, "--install-extension", name.replace("/", "."), "--force"]
+    elif "/uv/tools/" in path or "/pipx/venvs/" in path:
+        tool = "uv" if "/uv/tools/" in path else "pipx"
+        where = next((d + tool for d in (home + "/.local/bin/", "/opt/homebrew/bin/", "/usr/local/bin/", home + "/.cargo/bin/") if os.path.exists(d + tool)), None)
+        command = [where, "tool", "upgrade", name] if tool == "uv" else [where, "upgrade", name]
+    elif "/lib/node_modules/" in path:
+        prefix = path.split("/lib/node_modules/")[0]
+        where = next((p for p in (prefix + "/bin/npm", "/opt/homebrew/bin/npm", "/usr/local/bin/npm") if os.path.exists(p)), None)
+        command = [where, "install", "-g", "--prefix", prefix, name + "@latest"]
+        before = package_version(path)
+    if not where:
+        raise Refused("Its updater was not found on this Mac, so nothing was updated.")
+    folder = os.path.dirname(where)
+    code, out = run("/usr/bin/env", "PATH=%s:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" % folder, *command, timeout=600)
+    if code:
+        raise Refused("The update did not work. %s" % next((line.strip()[:160] for line in out.splitlines() if "rror" in line), "Nothing else was changed."))
+    now = package_version(path) if before else None
+    if before and now == before:
+        raise Refused("%s %s is already the newest version its maker offers." % (name, now))
+    return "Updated %s%s." % (name, " from %s to %s" % (before, now) if now else ""), None
+
+
+def package_version(path):
+    try:
+        with open(path + "/package.json", encoding="utf-8") as f:
+            return str(json.load(f).get("version"))
+    except (OSError, ValueError):
+        return None
+
+
 def perform(finding, action, member, folder):
     """Do one thing. Returns (what happened, how to undo it or None)."""
     target = finding["target"]
@@ -330,6 +425,17 @@ def perform(finding, action, member, folder):
     if action == "firewall":
         firewall(True)
         return "The Mac firewall is on.", {"op": "firewall_off"}
+    if action == "block":
+        return block(target)
+    if action == "stop":
+        return stop_program(target)
+    if action == "update":
+        return update(target)
+    if action == "trash_folder":
+        return "Moved %s to the Trash." % os.path.basename(target["path"]), put_in_trash(target["path"])
+    if action in PANES:
+        run("/usr/bin/open", "x-apple.systempreferences:com.apple.preference.security?" + PANES[action])
+        return "Apple only lets you switch this one. The right page is open.", None
     if action == "guard":
         guard_on(folder)
         return "The guard is on. It starts with your next Claude Code session.", {"op": "guard_off", "folder": folder}
@@ -377,6 +483,9 @@ def reverse(undo):
     if op == "firewall_off":
         firewall(False)
         return "The Mac firewall is off again."
+    if op == "unblock":
+        unblock(undo["hosts"])
+        return "It is no longer blocked."
     if op == "guard_off":
         guard_off(undo["folder"])
         return "The guard is off."

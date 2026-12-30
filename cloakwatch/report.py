@@ -29,6 +29,13 @@ def esc(text):
     return html.escape(str(text))
 
 
+def next_step(f):
+    """Point at the button when there is one, so the report does not hand out homework."""
+    if f["members"] or set(f["actions"]) - {"reveal", "ignore"}:
+        return "One click in %s takes care of it." % esc(NAME)
+    return esc(f["todo"]) if f["level"] != "info" else ""
+
+
 def card(f):
     names = dict(AREAS)
     more = "".join("<code>%s</code>" % esc(e) for e in f["evidence"])
@@ -37,7 +44,7 @@ def card(f):
     return ('<div class="item"><input type="checkbox" aria-label="Done"%s><div><span class="tag %s">%s, %s</span><h3>%s</h3><p>%s</p>'
             '<p class="todo">%s</p>%s</div></div>') % (
         " checked" if done else "", f["level"], LABEL[f["level"]], esc(names[f["area"]]), esc(f["title"]), esc(f["what"]),
-        '<span class="done">%s</span>' % esc(done) if done else "<strong>To do:</strong> " + esc(f["todo"]),
+        '<span class="done">%s</span>' % esc(done) if done else next_step(f),
         "<details><summary>Details</summary>%s</details>" % more if more else "")
 
 

@@ -108,6 +108,7 @@ p { margin: 0; color: var(--dim); max-width: 60ch; text-wrap: pretty; }
 .item b { font-weight: 600; overflow-wrap: anywhere; }
 .item .level { font-size: 14px; font-weight: 600; white-space: nowrap; }
 .detail { padding: 0 18px 18px; animation: rise .28s var(--out) both; }
+.detail .what { margin-bottom: 14px; }
 .detail .todo { color: #fff; margin: 8px 0 14px; }
 .evidence { margin-top: 12px; padding: 10px 12px; border-radius: 9px; background: #00000026; font: 12.5px/1.6 ui-monospace, monospace; color: var(--dim); overflow-wrap: anywhere; user-select: text; cursor: text; }
 .member { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }

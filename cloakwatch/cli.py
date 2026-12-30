@@ -160,6 +160,12 @@ def build_report(apps, startup, conns, prot, expo, changes, agent=None, trail=No
 
 
 def describe_changes(old, new):
+    had = {t["company"] for t in old.get("trackers", [])}
+    added = [t["company"] for t in new.get("trackers", []) if t["company"] not in had and t["kind"] != "usage"] if "trackers" in old else []
+    return file_changes(old, new) + ["**%s %s**: this update added device tracking code (%s)" % (new["name"], new["version"], c) for c in added]
+
+
+def file_changes(old, new):
     d, name = detect.compare(old, new), "%s %s -> %s" % (new["name"], old.get("version"), new["version"])
     lines = ["**%s**: new locked file `%s`" % (name, o["file"]) for o in d["locked_new"]]
     lines += ["**%s**: locked file changed `%s`" % (name, o["file"]) for o in d["locked_changed"]]

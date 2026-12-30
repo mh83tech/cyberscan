@@ -5,7 +5,8 @@ import re
 from . import agents, api, system
 
 VERBS = {"quit": "Quit it", "trash": "Move it to the Trash", "trash_file": "Move the file to the Trash", "fix": "Change the setting",
-         "firewall": "Turn on the firewall", "guard": "Turn on the Claude Code guard", "dns": "Block known trackers on this Mac",
+         "firewall": "Turn on the firewall", "guard": "Turn on the Claude Code guard", "dns": "Block known trackers on this Mac", "block": "Block it for every app", "update": "Update it", "stop": "Stop it",
+         "trash_folder": "Move it to the Trash",
          "router": "Open the router page to block trackers for the whole house"}
 
 

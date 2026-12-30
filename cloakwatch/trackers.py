@@ -39,6 +39,8 @@ BROWSERS = ("com.google.Chrome", "org.mozilla.", "com.brave.", "com.apple.", "co
 TEXT = (".js", ".mjs", ".cjs", ".html", ".asar", ".json", ".plist")
 PROGRAM = (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
 BIGGEST = 400 << 20
+# Google Lighthouse ships a reference list of third parties. Being named in it is not being used.
+REFERENCE = (b"totalExecutionTime", b"totalOccurrences")
 PART = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
 
 
@@ -48,7 +50,9 @@ def whole(data, host):
     while at >= 0:
         before, after = data[at - 1:at] if at else b"", data[at + len(host):at + len(host) + 1]
         if (not before or before not in PART + b".") and (not after or after not in PART):
-            return True
+            near = data[max(0, at - 3000):at + 3000]
+            if not all(word in near for word in REFERENCE):
+                return True
         at = data.find(host, at + 1)
     return False
 

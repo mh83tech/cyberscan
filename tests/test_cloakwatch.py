@@ -637,6 +637,12 @@ class Trackers(unittest.TestCase):
         self.assertEqual(detect.scan_app(self.app(every))["trackers"], [])
         self.assertEqual(trackers.find(self.app(b'"cdn.sift.com"'), "org.mozilla.firefox"), [])
 
+    def test_lighthouse_reference_list_is_not_a_tracker(self):
+        entry = b'{ name: "FullStory", domains: ["*.fullstory.com"], examples: ["rs.fullstory.com"], totalExecutionTime: 11575233, totalOccurrences: 14687 },'
+        self.assertEqual(detect.scan_app(self.app(entry))["trackers"], [])
+        real = entry + b" " * 4000 + b'load("https://edge.fullstory.com/s/fs.js")'
+        self.assertEqual([t["company"] for t in detect.scan_app(self.app(real))["trackers"]], ["FullStory"])
+
     def test_named_check_without_an_address(self):
         r = detect.scan_app(self.app(b"function umber_finch() {}"))
         row = findings.from_trackers([r])[0]

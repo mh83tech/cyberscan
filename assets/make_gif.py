@@ -114,6 +114,7 @@ class Frame:
 
 
 def intro(f, t):
+    t += 2.0  # the first frame is the title card, already drawn: it is what shows before the GIF plays
     k = ease(t, 0.1, 0.7)
     f.paste(ICON, 480 - 60, 70 + (1 - k) * 16, k)
     f.text(480, 222, "CyberScan", "hero", k=ease(t, 0.5), anchor="ma")
@@ -197,8 +198,8 @@ def main():
                 n += 1
         out = os.path.join(HERE, "how-it-works")
         src = ["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(FPS), "-i", tmp + "/%04d.png"]
-        subprocess.run(src + ["-vf", "scale=800:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];"
-                              "[b][p]paletteuse=dither=none:diff_mode=rectangle",
+        subprocess.run(src + ["-vf", "scale=800:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=160:stats_mode=full[p];"
+                              "[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle",
                               out + ".gif"], check=True)
         subprocess.run(src + ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-movflags", "+faststart", out + ".mp4"], check=True)
         print(n, "frames", os.path.getsize(out + ".gif") // 1024, "KB gif", os.path.getsize(out + ".mp4") // 1024, "KB mp4")

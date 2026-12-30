@@ -483,6 +483,9 @@ def reverse(undo):
     if op == "firewall_off":
         firewall(False)
         return "The Mac firewall is off again."
+    if op == "setting":
+        from . import protect
+        return protect.restore(undo)
     if op == "unblock":
         unblock(undo["hosts"])
         return "It is no longer blocked."

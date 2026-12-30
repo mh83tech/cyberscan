@@ -4,7 +4,7 @@ import ServiceManagement
 import WebKit
 
 let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Security sweep"
-let commands: Set<String> = ["status", "sweep", "network", "malware", "act", "undo", "watch", "report", "packages", "guard_off", "check"]
+let commands: Set<String> = ["status", "sweep", "network", "malware", "act", "undo", "watch", "report", "packages", "guard_off", "check", "protect", "allow", "page"]
 let stoppable: Set<String> = ["status", "sweep", "network", "malware", "packages", "check", "glance"]
 
 final class App: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate, NSPopoverDelegate {

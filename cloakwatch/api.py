@@ -7,7 +7,7 @@ import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 
-from . import __version__, actions, agents, cli, detect, findings, home, logs, malware, packages, report, system, tools
+from . import __version__, actions, agents, cli, detect, findings, home, logs, malware, packages, protect, report, system, tools, trackers
 
 LAST = "last.json"
 SCOPES = {"full": "Full sweep", "claude": "Claude check", "agents": "AI agent check"}
@@ -191,6 +191,74 @@ def malware_only(tell=lambda e: None):
     return add_area("malware", malware_check(tell))
 
 
+def choices():
+    return read("protect.json", {})
+
+
+def protection():
+    return protect.plan([a for p, a in cli.load_state()["apps"].items() if os.path.exists(p)], choices())
+
+
+def settle(result):
+    """Make saved findings agree with what is really blocked or switched off now."""
+    off, safe = trackers.blocked(), {a["name"] for a in protection()["apps"] for p in a["parts"] if p["id"].startswith("setting:") and p["state"] == "protected"}
+    for f in result["findings"]:
+        companies = f["target"].get("companies")
+        if companies and trackers.known_hosts(companies):
+            stopped = all(h in off for h in trackers.known_hosts(companies))
+        elif " can send usage data to " in f["title"]:
+            stopped = f["title"].split(" can send usage data")[0] in safe
+        else:
+            continue
+        if stopped:
+            f.setdefault("done", "Taken care of by Protect me.")
+        else:
+            f.pop("done", None)
+
+
+def protect_me(only=None):
+    """Everything still open, or one item the person picked."""
+    shown = protection()
+    if not shown["scanned"]:
+        raise actions.Refused("Scan this Mac first, so it knows which apps to protect.")
+    known = {p["id"] for a in shown["apps"] for p in a["parts"] if p["fixable"] and p["state"] in ("open", "allowed")}
+    ids = [only] if only in known else [] if only else protect.open_ids(shown)
+    saved = choices()
+    done, problems = protect.apply(ids, cli.HOME) if ids else ([], [])
+    if ids and not done:
+        raise actions.Refused(" ".join(problems) or "Nothing was changed.")
+    history = read("history.json", [])
+    for d in done:
+        history.append({"n": max([h["n"] for h in history] or [0]) + 1, "at": time.strftime("%Y-%m-%d %H:%M"), "text": d["text"], "undo": d["undo"], "undone": False})
+    write("history.json", history)
+    write("protect.json", {"on": True, "allowed": [i for i in saved.get("allowed", []) if i not in {d["id"] for d in done}]})
+    write("protect.json", dict(choices(), open=protect.open_ids(protection())))
+    result = read(LAST, {"findings": []})
+    settle(result)
+    if result.get("areas"):
+        finish(result)
+    n = len(done)
+    return {"text": " ".join((["%d thing%s protected." % (n, "" if n == 1 else "s")] if n else ["Everything that can be protected already is."] if not problems else []) + problems),
+            "problems": len(problems)}
+
+
+def allow(ident):
+    """Undo one part of Protect me, and remember not to turn it on again."""
+    hosts = set(trackers.known_hosts([ident.split(":", 1)[1]])) if ident.startswith("tracker:") else set()
+    entry = next((h for h in read("history.json", [])[::-1] if not h["undone"] and (
+        h["undo"].get("protect") == ident or h["undo"]["op"] == "unblock" and hosts & set(h["undo"]["hosts"]))), None)
+    if not entry:
+        raise actions.Refused("This was already set before Protect me, so there is nothing here to undo.")
+    return undo(entry["n"])
+
+
+def open_page(ident):
+    if ident not in protect.PAGES:
+        raise actions.Refused("Unknown page.")
+    system.run("/usr/bin/open", protect.PAGES[ident][2])
+    return {"text": "Opened in your browser."}
+
+
 def act(ident, action, member=None):
     result = read(LAST, {"findings": []})
     finding = next((f for f in result["findings"] if f["id"] == ident), None)
@@ -243,6 +311,11 @@ def undo(number):
                 del m["done"]
     entry["undone"] = True
     write("history.json", history)
+    freed = [entry["undo"]["protect"]] if entry["undo"].get("protect") else [
+        "tracker:" + c for c, hosts in trackers.ADDRESSES.items() if entry["undo"]["op"] == "unblock" and set(hosts) & set(entry["undo"]["hosts"])]
+    if freed:
+        write("protect.json", dict(choices(), allowed=sorted(set(choices().get("allowed", [])) | set(freed))))
+        settle(result)
     if result.get("areas"):
         finish(result)
     return {"text": text, "result": result if result.get("areas") else None}
@@ -253,7 +326,7 @@ def status():
     return {"version": __version__, "result": read(LAST, None), "watch": cli.watch_mode(), "last_check": state.get("last_tick"),
             "alerts": state.get("alerts", [])[-20:][::-1],
             "history": [{k: h[k] for k in ("n", "at", "text", "undone")} for h in read("history.json", [])[::-1][:50]],
-            "guard": guard_status(), "others": system.other_security()}
+            "guard": guard_status(), "others": system.other_security(), "protect": protection()}
 
 
 def watch(mode):
@@ -287,7 +360,8 @@ def serve():
         request = json.load(sys.stdin)
         args = request.get("args") or {}
         reply = {
-            "status": status, "glance": glance, "report": open_report,
+            "status": status, "glance": glance, "protect": lambda: protect_me(args.get("only")), "allow": lambda: allow(str(args["id"])),
+            "page": lambda: open_page(str(args["id"])), "report": open_report,
             "packages": lambda: packages_check(tell),
             "sweep": lambda: sweep(args.get("scope", "full"), tell),
             "network": lambda: network(tell), "malware": lambda: malware_only(tell),

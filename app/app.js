@@ -31,6 +31,7 @@ const ACTIONS = {
   reveal: ["Show in Finder", "quiet"], ignore: ["Ignore", "quiet"],
 };
 const POINTS = {
+  protect: [["agents", "Data sharing off"], ["protection", "Trackers blocked"], ["history", "Undo any part"]],
   overview: [["agents", "AI agents"], ["apps", "Apps and startup items"], ["malware", "Malware"]],
   apps: [["apps", "Hidden files"], ["logs", "Device tracking"], ["history", "Changes after updates"]],
   agents: [["protection", "Permissions"], ["startup", "Hooks and add-ons"], ["logs", "Hidden instructions"]],
@@ -43,6 +44,7 @@ const POINTS = {
 };
 const ICONS = {
   overview: "M12 3a9 9 0 1 0 9 9M12 12l6.500-6.500M12 7.500a4.500 4.500 0 1 0 4.500 4.500",
+  protect: "M12 3l7.500 3v5.500c0 4.500-3 7.800-7.500 9.500-4.500-1.700-7.500-5-7.500-9.500V6zM8.500 12l2.500 2.500 4.500-5",
   apps: "M4 4h6.500v6.500H4zM13.500 4H20v6.500h-6.500zM4 13.500h6.500V20H4zM13.500 13.500H20V20h-6.500z",
   agents: "M5 9h14v10H5zM12 9V5M12 5h.01M9 13.500v1M15 13.500v1M2.500 13v3M21.500 13v3",
   startup: "M12 3v8M6.500 6.500a8 8 0 1 0 11 0",
@@ -77,7 +79,7 @@ function svg(tag, props, ...children) {
   return node;
 }
 const icon = key => svg("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, svg("path", { d: ICONS[key] }));
-const art = key => el("div", { class: "art" }, el("img", { src: `art/${key}.webp`, alt: "" }));
+const art = key => el("div", { class: "art" }, el("img", { src: `art/${key === "protect" ? "protection" : key}.webp`, alt: "" }));
 // Delay each card a little more than the one before it.
 const stagger = nodes => { nodes.forEach((n, i) => n.style.setProperty("--i", Math.min(i, 10))); return nodes; };
 
@@ -193,7 +195,7 @@ const list = names => (names.length < 2 ? names.join("") : `${names.slice(0, -1)
 function drawNav() {
   const item = (key, label, badge = "", level = "") => el("button", { on: () => go(key), disabled: Boolean(busy), ...(view === key ? { "aria-current": "page" } : {}) },
     icon(key), el("span", {}, label), badge ? el("span", { class: `count ${level}` }, String(badge)) : null);
-  $("nav").replaceChildren(item("overview", "Overview"),
+  $("nav").replaceChildren(item("overview", "Overview"), item("protect", "Protect me", stillOpen().length || "", "fix"),
     ...AREAS.map(([key, label]) => {
       const fix = count(live(key), "fix");  // the same number the overview tile shows
       return item(key, label, fix || count(live(key), "review") || "", fix ? "fix" : "");
@@ -254,8 +256,9 @@ function overview() {
   const mode = (key, label) => el("button", { "aria-pressed": String(state.watch === key), disabled: changing, on: () => setWatch(key) }, label);
   return [
     header("overview", fix ? `${plural(fix, "thing needs", "things need")} your attention` : "Your Mac looks good", fix ? "Fix them here in a click." : "Nothing urgent was found.",
-      [can ? el("button", { class: "solid", disabled: changing, on: fixAll }, can === fix ? "Fix all" : `Fix ${can} now`) : null,
-        el("button", { class: can ? "quiet" : "solid", on: () => sweep("full") }, "Scan again"), small("Check Claude", () => sweep("claude")), small("Open report", openReport)]),
+      [stillOpen().length ? el("button", { class: "solid", on: () => go("protect") }, "Protect me") : null,
+        can ? el("button", { class: stillOpen().length ? "quiet" : "solid", disabled: changing, on: fixAll }, can === fix ? "Fix all" : `Fix ${can} now`) : null,
+        el("button", { class: can || stillOpen().length ? "quiet" : "solid", on: () => sweep("full") }, "Scan again"), small("Check Claude", () => sweep("claude"))]),
     ...r.notes.map(n => el("p", { class: "note" }, n)),
     ...(top.length ? [el("div", { class: "first" }, ...stagger(top.map(row)))] : []),
     el("div", { class: "tiles" }, ...stagger(AREAS.map(([key, label]) => {
@@ -297,8 +300,48 @@ function area(key) {
     el("div", { class: "first" }, ...(current.length ? stagger(current.map(row)) : [el("p", {}, "All clear.")])),
     ...(ignored.length ? [el("h2", {}, "Ignored"), ...ignored.map(row)] : [])];
 }
+// Protect me: one button for everything that can safely be switched off or blocked.
+const VERDICT = { open: ["fix", "Not protected"], partly: ["review", "Partly protected"], cant: ["none", "Can't block"], allowed: ["none", "Allowed by you"], protected: ["clear", "Protected"] };
+const guarded = () => state.protect || { on: false, scanned: false, apps: [], costs: [], pages: [] };
+function stillOpen() { return [...new Set(guarded().apps.flatMap(a => a.parts.filter(p => p.state === "open").map(p => p.id)))]; }
+async function protectMe(only = null) {
+  const p = guarded(), ids = only ? [only.id] : stillOpen(), blocks = ids.some(i => i.startsWith("tracker:")), settings = ids.some(i => i.startsWith("setting:"));
+  const text = [settings && "Turns off optional data sharing in your AI tools. Restart them afterwards.",
+    blocks && "Blocks the trackers found, for the whole Mac. macOS will ask for your password.",
+    settings && p.costs.length && !only && `${p.costs.join(". ")}.`,
+    "You can undo any part."].filter(Boolean).join(" ");
+  if (!(await ask(only ? `Protect this again?` : "Protect this Mac?", text, "Protect me"))) return;
+  await change(async () => {
+    const done = await engine("protect", only ? { only: only.id } : {});
+    await refresh();
+    toast(done.text, { bad: done.problems > 0 });
+  });
+}
+async function allowAgain(app, part) {
+  if (!(await ask(`Allow this again?`, `${part.text}. ${part.id.startsWith("tracker:") ? "It is unblocked for every app. macOS will ask for your password." : `${app.name} goes back to its old setting.`}`, "Allow"))) return;
+  await change(async () => { const done = await engine("allow", { id: part.id }); await refresh(); toast(done.text); });
+}
+function protectRow(app) {
+  const shown = open === `p-${app.name}`, [level, words] = VERDICT[app.verdict];
+  const box = el("div", { class: "item" }, el("button", { "aria-expanded": String(shown), on: () => { open = shown ? null : `p-${app.name}`; draw(); } }, el("b", {}, app.name), el("span", { class: `level ${level}` }, words)));
+  if (shown) box.append(el("div", { class: "detail" }, ...app.parts.map(p => el("div", { class: "member" },
+    el("span", {}, p.state === "cant" ? p.text : `${p.text}: ${{ open: p.id.startsWith("tracker:") ? "can be reached" : "on", protected: p.id.startsWith("tracker:") ? "blocked" : "off", allowed: "allowed by you" }[p.state]}`),
+    !p.fixable ? null : p.state === "protected" ? el("button", { class: "quiet", disabled: changing, on: () => allowAgain(app, p) }, "Allow")
+      : el("button", { class: "solid", disabled: changing, on: () => protectMe(p) }, p.id.startsWith("tracker:") ? "Block" : "Turn off")))));
+  return box;
+}
+function protectView() {
+  const p = guarded(), n = stillOpen().length;
+  if (!p.scanned) return landing("protect", "Use your apps without being tracked", "Scan first, then protect everything with one button.", scan("Scan", () => sweep("full")));
+  const page = x => el("div", { class: "member" }, el("span", {}, `${x.name}: ${x.text.toLowerCase()}`), el("button", { class: "quiet", on: () => engine("page", { id: x.id }).catch(e => toast(e.message, { bad: true })) }, "Open"));
+  return [header("protect", n ? "Stop the tracking in your apps" : "You're protected", n ? `${plural(n, "thing", "things")} can be turned off or blocked now.` : "Everything we can turn off or block is taken care of.",
+    [n ? el("button", { class: "solid", disabled: changing, on: () => protectMe() }, "Protect me") : null, el("button", { class: "quiet", on: () => sweep("full") }, "Scan again")]),
+    el("div", { class: "first" }, ...stagger(p.apps.map(protectRow))),
+    ...(p.pages.length ? [el("h2", {}, "Only you can change these"), ...p.pages.map(page)] : []),
+    el("p", { class: "note" }, "What you type to an AI still goes to the company that runs it. Some browsers can go around the blocking.")];
+}
 function history() {
-  return [el("h1", {}, "History"), el("p", {}, "Every change made from this window. Most can be undone."), el("h2", {}, state.history.length ? "Changes" : "No changes yet"),
+  return [el("h1", {}, "History"), el("p", {}, "Every change made from this window. Most can be undone."), state.result ? el("div", { class: "row" }, small("Open last report", openReport)) : "", el("h2", {}, state.history.length ? "Changes" : "No changes yet"),
     ...state.history.map(h => el("div", { class: "member" }, el("span", {}, `${when(h.at)}: ${h.text}`),
       h.undone ? el("span", { class: "none" }, "Undone") : el("button", { class: "quiet", disabled: changing, on: () => undoChange(h.n) }, "Undo")))];
 }
@@ -332,12 +375,12 @@ function paint(next) {
 }
 function draw() {
   drawNav();
-  paint(busy ? busy.theme : view);
+  paint(busy ? busy.theme : view === "protect" ? "protection" : view);
   // Entrance motion plays when the scene changes, not on every redraw.
   const now = busy ? "busy" : `${view} ${state.result ? state.result.at + state.result.areas.length : ""}`;
   $("main").className = `${busy ? "stage" : ""} ${now === scene ? "" : "enter"}`.trim();
   scene = now;
-  $("main").replaceChildren(...(busy ? scanning() : view === "overview" ? overview() : view === "history" ? history() : area(view)));
+  $("main").replaceChildren(...(busy ? scanning() : view === "overview" ? overview() : view === "history" ? history() : view === "protect" ? protectView() : area(view)));
   if (busy) drawProgress();
 }
 draw();

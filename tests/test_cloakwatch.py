@@ -12,7 +12,7 @@ import zlib
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from cloakwatch import actions, agents, api, brief, cli, detect, findings, guard, home, logs, malware, packages, report, system, tools, trackers
+from cloakwatch import actions, agents, api, brief, cli, detect, findings, guard, home, logs, malware, packages, protect, report, system, tools, trackers
 
 
 def asar(files):
@@ -675,6 +675,113 @@ class Trackers(unittest.TestCase):
         with mock.patch.object(trackers, "blocked", lambda: set()), mock.patch.object(actions, "admin", lambda c: False), \
                 self.assertRaises(actions.Refused):
             actions.block({"companies": ["Sift"]})
+
+
+class Protect(unittest.TestCase):
+    def setUp(self):
+        self.home, self.folder = tempfile.mkdtemp(), tempfile.mkdtemp()
+        self.hosts = os.path.join(self.folder, "hosts")
+        with open(self.hosts, "w") as f:
+            f.write("127.0.0.1 localhost\n")
+        self.asked = []
+
+        def admin(command):
+            self.asked.append(command)
+            return subprocess.run(command).returncode == 0
+        for target, name, value in ((trackers, "HOSTS", self.hosts), (trackers, "REFRESH", "true"), (actions, "admin", admin), (protect, "still_reachable", lambda h: []),
+                                    (cli, "HOME", self.folder), (cli, "STATE", self.folder + "/state.json"), (cli, "PAGE", self.folder + "/report.html")):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.dict(os.environ, {"HOME": self.home})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def file(self, path, text):
+        path = os.path.join(self.home, path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def text(self, path):
+        with open(path) as f:
+            return f.read()
+
+    def test_one_press_and_undo_end_to_end(self):
+        claude = self.file(".claude/settings.json", '{"model": "opus", "env": {"MINE": "1"}}')
+        codex = self.file(".codex/config.toml", 'model = "x"\n\n[analytics]\nenabled = true\n\n[otel]\nenabled = true\n')
+        before = self.text(claude), self.text(codex), self.text(self.hosts)
+        one, two = self.home + "/Claude.app", self.home + "/Shop.app"
+        os.mkdir(one), os.mkdir(two)
+        app = {"name": "Claude", "id": "com.anthropic.claudefordesktop", "path": one, "trackers": [{"company": "Sift", "kind": "device"}]}
+        other = {"name": "Shop", "id": "x.shop", "path": two, "trackers": [{"company": "Segment", "kind": "usage"}]}
+        api.write("state.json", {"engine": api.__version__, "alerts": [], "apps": {one: app, two: other, "/gone/Old.app": dict(other, name="Old")}})
+        self.assertEqual({a["name"]: a["verdict"] for a in api.protection()["apps"]}, dict.fromkeys(("Claude", "Claude Code", "Codex", "Shop"), "open"))
+        api.protect_me()
+        self.assertEqual(len(self.asked), 1)  # one password window
+        self.assertEqual({a["name"]: a["verdict"] for a in api.protection()["apps"]},
+                         {"Claude": "partly", "Claude Code": "protected", "Codex": "protected", "Shop": "protected"})
+        self.assertEqual(json.loads(self.text(claude))["env"], {"MINE": "1", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1"})
+        self.assertIn("[otel]\nenabled = true", self.text(codex))
+        api.allow("tracker:Sift")
+        self.assertNotIn("sift", self.text(self.hosts))
+        self.assertIn("segment", self.text(self.hosts))
+        api.protect_me()  # pressing again respects what was allowed
+        self.assertNotIn("sift", self.text(self.hosts))
+        api.protect_me("tracker:Sift")
+        self.assertIn("sift", self.text(self.hosts))
+        for ident in ("tracker:Sift", "tracker:Segment", "setting:claude-code", "setting:codex"):
+            api.allow(ident)
+        self.assertEqual((self.text(claude), self.text(codex), self.text(self.hosts).rstrip("\n") + "\n"), before)
+
+    def test_comments_in_settings_survive(self):
+        text = '{\n  // my notes, "telemetry.telemetryLevel": "all"\n  "a": ["x,}", 1,],\n  "telemetry.telemetryLevel": "all", /* why */\n}\n'
+        new = protect.set_json(text, ("telemetry.telemetryLevel",), "off")
+        self.assertEqual(new, text.replace('Level": "all", /*', 'Level": "off", /*'))
+        self.assertIn("// hi", protect.set_json('{ // hi\n "b": 1 }', ("telemetry", "metrics"), False))
+        with self.assertRaises(protect.Unclear):
+            protect.set_json('{ // hi\n "telemetry": {"metrics": true} }', ("telemetry", "metrics"), False)
+        with self.assertRaises(protect.Unclear):
+            protect.set_json("{broken", ("a",), 1)
+
+    def test_undo_after_other_edits_keeps_them(self):
+        path = self.file(".claude/settings.json", '{"env": {}}')
+        undo = protect.turn_off(protect.TOOLS[0], self.folder, self.home)
+        data = json.loads(self.text(path))
+        data["theme"] = "dark"
+        self.file(".claude/settings.json", json.dumps(data))
+        protect.restore(undo)
+        self.assertEqual(json.loads(self.text(path)), {"env": {}, "theme": "dark"})
+
+    def test_file_we_made_is_removed_on_undo(self):
+        os.makedirs(self.home + "/.codex")
+        undo = protect.turn_off(protect.TOOLS[1], self.folder, self.home)
+        self.assertEqual(self.text(undo["path"]), "[analytics]\nenabled = false\n")
+        protect.restore(undo)
+        self.assertFalse(os.path.exists(undo["path"]))
+
+    def test_codex_layouts(self):
+        self.assertEqual(protect.set_toml("[analytics]\n[a]\nenabled = true\n", "false"), "[analytics]\nenabled = false\n[a]\nenabled = true\n")
+        self.assertEqual(protect.set_toml("analytics.enabled = true\n", "false"), "analytics.enabled = false\n")
+        with self.assertRaises(protect.Unclear):
+            protect.set_toml("analytics = { enabled = true }\n", "false")
+
+    def test_refused_password_keeps_settings_and_says_so(self):
+        self.file(".codex/config.toml", "")
+        with mock.patch.object(actions, "admin", mock.Mock(side_effect=actions.Refused("no"))):
+            done, problems = protect.apply(["setting:codex", "tracker:Sift"], self.folder, self.home)
+        self.assertEqual([d["id"] for d in done], ["setting:codex"])
+        self.assertIn("Sift can still be reached", problems[0])
+
+    def test_named_check_is_never_called_protected(self):
+        shown = protect.plan([{"name": "Z", "id": "z", "trackers": [{"company": "Umber Finch", "kind": "device"}]}], {}, self.home)
+        self.assertEqual(shown["apps"][0]["verdict"], "cant")
+
+    def test_alert_only_for_new_openings(self):
+        shown = protect.plan([{"name": "Z", "id": "z", "trackers": [{"company": "Sift", "kind": "device"}]}], {}, self.home)
+        self.assertEqual(len(protect.news(shown, [])), 1)
+        self.assertEqual(protect.news(shown, ["tracker:Sift"]), [])
 
 
 if __name__ == "__main__":

@@ -250,6 +250,16 @@ def cmd_daily(args):
         alerts += ["Apple's malware scanner reported %s (%s)" % (a["result"], a["scanner"]) for a in trail["apple"] or []]
         state["last_logs"] = now
         state["logs_readable"] = trail["sensors"] is not None and trail["apple"] is not None
+    try:
+        with open(os.path.join(HOME, "protect.json")) as f:
+            mine = json.load(f)
+    except (OSError, ValueError):
+        mine = {}
+    if mine.get("on"):
+        from . import protect
+        shown = protect.plan([state["apps"][p] for p in paths if p in state["apps"]], mine)
+        alerts += protect.news(shown, mine.get("open", []))
+        save(os.path.join(HOME, "protect.json"), json.dumps(dict(mine, open=protect.open_ids(shown)), indent=1))
     state["last_run"] = now
     stamp = time.strftime("%Y-%m-%d %H:%M")
     state["alerts"] = (state.get("alerts", []) + [{"at": stamp, "text": t} for t in alerts])[-500:]

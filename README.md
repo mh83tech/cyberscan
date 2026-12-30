@@ -64,6 +64,12 @@ It has no list of names to look for. We ran it on four real Claude Desktop versi
 | 20.3155.1 | present | **flagged** |
 | 19.39161.8 | removed | nothing flagged |
 
+## Protect me
+
+One button that turns off optional data sharing in the AI tools you have (Claude Code, Codex, Gemini CLI, VS Code, Zed, Cline) and blocks the trackers found inside your apps. Each app then shows **Protected**, **Partly protected** or **Can't block**. Every part can be allowed again on its own.
+
+It uses only the switches each maker documents. It cannot stop reporting that shares an address the app needs, and what you type to an AI still goes to the company that runs it. Turning off Claude Code's usage reports can also stop its Remote Control.
+
 ## What it cannot do
 
 - **It cannot tell you what a locked file does**, or whether it ran. AI models and virus databases are often encrypted too, so a flag means "ask the maker", not "this is spyware".
@@ -76,6 +82,6 @@ It has no list of names to look for. We ran it on four real Claude Desktop versi
 
 ## Credits
 
-[Symbolic Software](https://symbolic.software/blog/2026-12-29-umber-finch/) and [Umber-Finch-check](https://github.com/LayoutXML/Umber-Finch-check) for the public analysis. [YARA](https://github.com/VirusTotal/yara) by VirusTotal (BSD license). [AdGuard](https://adguard-dns.io/en/public-dns.html) for the free filtering DNS. If you want a full network monitor, look at [Wiretap](https://github.com/aixisstudio/Wiretap); on Windows, [WinSight](https://github.com/ClementG91/winsight).
+[Symbolic Software](https://symbolic.software/blog/2026-12-29-umber-finch/) and [Umber-Finch-check](https://github.com/LayoutXML/Umber-Finch-check) for the public analysis. [YARA](https://github.com/VirusTotal/yara) by VirusTotal (BSD license). [AdGuard](https://adguard-dns.io/en/public-dns.html) for the free filtering DNS. [agentmute](https://github.com/maazmotala/agentmute) (MIT) for collecting the AI tool switches, which we checked against each maker's documentation. If you want a full network monitor, look at [Wiretap](https://github.com/aixisstudio/Wiretap); on Windows, [WinSight](https://github.com/ClementG91/winsight).
 
 MIT license.

@@ -338,25 +338,7 @@ def cmd_watch(args):
     return 0
 
 
-TOOLS = {  # name: (key in tools.RELEASES, what it does)
-    "LuLu": ("lulu", "asks before an unknown app connects out"),
-    "BlockBlock": ("blockblock", "warns when something adds itself to startup"),
-    "OverSight": ("oversight", "warns when the mic or camera turns on"),
-}
-
-
-REMOVE = {
-    "LuLu": "use its menu bar icon and choose Uninstall.",
-    "BlockBlock": "use its menu bar icon and choose Uninstall BlockBlock.",
-    "OverSight": "use its menu bar icon and choose Uninstall OverSight.",
-}
-
-
-def installed(name):
-    return any(os.path.isdir(d + "/%s.app" % name) for d in ("/Applications", os.path.expanduser("~/Applications")))
-
-
-def plan(full):
+def plan():
     """Steps still needed on this Mac, as (key, description)."""
     steps = []
     if not os.path.exists(AGENT):
@@ -366,10 +348,6 @@ def plan(full):
     if tools.dns_services():
         steps.append(("dns", "Block known trackers and bad sites on this Mac with AdGuard's free DNS (AdGuard will see the site "
                              "names this Mac looks up)"))
-    for name, (cask, what) in TOOLS.items():
-        if installed(name) or (name == "LuLu" and system.outgoing_firewall()) or (name != "LuLu" and not full):
-            continue
-        steps.append((cask, "Install %s, free and open source: %s" % (name, what)))
     return steps
 
 
@@ -384,20 +362,14 @@ def do_step(key):
         state["dns_services"] = sorted(set(state.get("dns_services", [])) | set(changed))
         save(STATE, json.dumps(dict(state, engine=__version__), indent=1))
         return bool(changed)
-    name = next(n for n, (tool, _) in TOOLS.items() if tool == key)
-    print("   Getting %s from its maker and checking its signature..." % name)
-    if not tools.install(HOME, key):
-        print("   %s was not installed. You can get it from https://objective-see.org/tools.html" % name)
-        return False
-    print("   %s is open. Finish in its window; it does nothing until you approve it in System Settings." % name)
-    return True
+    return False
 
 
 def cmd_protect(args):
     others = system.other_security()
     if others:
         print("Already here: %s. Keep it. Cloakwatch does not replace it." % ", ".join(others))
-    steps = plan(args.full)
+    steps = plan()
     if not steps:
         print("Everything is already set up.")
         return 0
@@ -417,8 +389,7 @@ def cmd_protect(args):
             failed.append(text)
     for text in failed:
         print("NOT DONE: %s" % text)
-    print("\nA firewall cannot separate hidden data from normal traffic when both go to the same company. "
-          "For that, close the app or block it completely in LuLu.")
+    print("\nThe Mac firewall stops incoming connections only. To stop an app sending data out, quit it or move it to the Trash.")
     return 1 if failed else 0
 
 
@@ -436,28 +407,19 @@ def cmd_logs(args):
 
 
 def cmd_malware(args):
-    if not tools.clamav():
-        if not ask("Install ClamAV, a free open source malware scanner? (150 MB, asks for your password)", args.yes):
-            print("Nothing installed, nothing scanned.")
-            return 2
-        if not tools.install(HOME, "clamav"):
-            print("ClamAV could not be installed.")
-            return 2
-    targets = [os.path.abspath(p) for p in args.path] or tools.malware_targets(args.full)
-    print("Scanning %s. This can take a while; you can keep working." % ", ".join(targets), file=sys.stderr)
-    result = tools.malware_scan(HOME, targets)
-    if not result["ok"]:
-        print("The malware scan did NOT finish: %s." % (result["why"] or "unknown error"))
+    from . import malware
+    if not malware.scanner():
+        print("Build the scanner first: sh packaging/build_scanner.sh bin/scan", file=sys.stderr)
         return 2
-    print("%s files scanned, %d matched known malware." % (format(result["files"], ","), len(result["infected"])))
+    print("Checking with the malware rules Apple ships on this Mac. Nothing is changed or uploaded.", file=sys.stderr)
+    targets = [os.path.abspath(p) for p in args.path] or ([os.path.expanduser("~")] if args.full else []) + malware.places()
+    result = malware.scan(HOME, targets)
     for path, name in result["infected"]:
-        print("- %s: %s" % (path, name))
-    if result["infected"]:
-        print("Nothing was deleted. Scanners can be wrong, so look each one up before you remove it.")
-    if result["unread"]:
-        print("%d files could not be read." % result["unread"])
-    if result["old_list"]:
-        print("The virus list could not be refreshed, so an older one was used.")
+        print("MATCH %s: %s" % (name, path))
+    if not result["ok"]:
+        print("NOT FINISHED: %s" % result["why"])
+        return 2
+    print("%d files checked, %d matched, %d could not be read or were too large." % (result["files"], len(result["infected"]), result["unread"]))
     return 3 if result["infected"] else 0
 
 
@@ -626,7 +588,6 @@ def main(argv=None):
     s = sub.add_parser("api", help="used by the app window")
     s.set_defaults(fn=cmd_api)
     s = sub.add_parser("protect", help="lock down after one yes")
-    s.add_argument("--full", action="store_true", help="also install BlockBlock and OverSight")
     s.add_argument("--yes", action="store_true", help="skip the question")
     s.set_defaults(fn=cmd_protect)
     s = sub.add_parser("watch", help="daily (9am), allday (hourly and on changes), off, or status with recent alerts")
@@ -646,10 +607,9 @@ def main(argv=None):
     s.add_argument("--hours", type=int, default=24)
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_logs)
-    s = sub.add_parser("malware", help="scan for known malware with ClamAV; reports only")
+    s = sub.add_parser("malware", help="scan with the malware rules Apple ships on this Mac; reports only")
     s.add_argument("path", nargs="*")
     s.add_argument("--full", action="store_true", help="scan your whole home folder")
-    s.add_argument("--yes", action="store_true", help="install ClamAV without asking if it is missing")
     s.set_defaults(fn=cmd_malware)
     s = sub.add_parser("daily", help="quick check of what changed")
     s.add_argument("app", nargs="*")

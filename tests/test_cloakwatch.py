@@ -12,7 +12,7 @@ import zlib
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from cloakwatch import actions, agents, api, brief, cli, detect, findings, guard, home, logs, packages, report, system, tools
+from cloakwatch import actions, agents, api, brief, cli, detect, findings, guard, home, logs, malware, packages, report, system, tools
 
 
 def asar(files):
@@ -208,14 +208,6 @@ class Tools(unittest.TestCase):
             self.assertEqual(tools.dns_on(), ["Wi-Fi"])
             self.assertEqual(tools.dns_off(["Wi-Fi", "Ethernet"]), [])
             self.assertEqual((calls, current["Wi-Fi"], current["Ethernet"]), (["Wi-Fi", "Wi-Fi"], tools.UNSET, "10.0.0.2"))
-
-    def test_changed_download_is_refused(self):
-        folder = tempfile.mkdtemp()
-        with mock.patch.object(tools.urllib.request, "urlopen", return_value=io.BytesIO(b"not the real file")), \
-                mock.patch.object(tools, "trusted") as trusted:
-            self.assertFalse(tools.install(folder, "lulu"))
-            trusted.assert_not_called()
-        self.assertEqual(os.listdir(folder + "/downloads"), [])
 
     def test_report_escapes_app_names(self):
         row = findings.make("apps", "fix", "<script>x</script>", "<img src=x>", "t", "k", evidence=["<img src=y>"])
@@ -429,7 +421,7 @@ class Safety(unittest.TestCase):
 
     def test_failed_step_is_reported_and_not_recorded(self):
         home = tempfile.mkdtemp()
-        with mock.patch.multiple(cli, HOME=home, STATE=home + "/s.json", plan=lambda full: [("watch", "a"), ("lulu", "b")],
+        with mock.patch.multiple(cli, HOME=home, STATE=home + "/s.json", plan=lambda: [("watch", "a"), ("lulu", "b")],
                                  do_step=lambda key: key == "watch"), mock.patch.object(system, "other_security", lambda: []):
             self.assertEqual(cli.main(["protect", "--yes"]), 1)
             self.assertEqual(cli.load_state()["protect"], ["watch"])
@@ -550,6 +542,64 @@ class Before(unittest.TestCase):
         with mock.patch.object(packages, "fetch", fetch), mock.patch.object(packages, "installed", lambda: [("npm", "a", "1", "/a")]), \
                 self.assertRaises(actions.Refused):
             api.packages_check()
+
+
+class Malware(unittest.TestCase):
+    def setUp(self):
+        self.dir, self.home = tempfile.mkdtemp(), tempfile.mkdtemp()
+        rules = os.path.join(self.home, "r.yara")
+        with open(rules, "w") as f:
+            f.write('rule Test_Marker { strings: $a = "harmless-test-marker" condition: $a }')
+        p = mock.patch.object(malware, "rules", lambda: (rules, self.version))
+        self.version = "1"
+        p.start()
+        self.addCleanup(p.stop)
+
+    def put(self, name, text):
+        path = os.path.join(self.dir, name)
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    @unittest.skipUnless(malware.scanner(), "build it first: sh packaging/build_scanner.sh bin/scan")
+    def test_finds_only_the_bad_file_and_remembers_clean_ones(self):
+        bad = self.put("bad file.sh", "echo harmless-test-marker")
+        self.put("good.sh", "echo hi")
+        self.put("photo.jpg", "harmless-test-marker")
+        first = malware.scan(self.home, [self.dir])
+        self.assertEqual((first["ok"], first["infected"], first["files"]), (True, [(bad, "Test_Marker")], 2))
+        self.assertEqual(malware.scan(self.home, [self.dir])["fresh"], 1)  # the bad one is always looked at again
+        self.put("good.sh", "echo harmless-test-marker now")
+        self.assertEqual(len(malware.scan(self.home, [self.dir])["infected"]), 2)
+        self.version = "2"
+        self.assertEqual(malware.scan(self.home, [self.dir])["fresh"], 2)  # new rules mean a full rescan
+
+    @unittest.skipUnless(malware.scanner(), "build it first")
+    def test_broken_rules_are_not_a_pass(self):
+        self.put("a.sh", "echo hi")
+        with open(malware.rules()[0], "w") as f:
+            f.write("rule broken {")
+        result = malware.scan(self.home, [self.dir])
+        self.assertFalse(result["ok"])
+        self.assertEqual(findings.from_malware(result)[0]["level"], "review")
+
+    def test_missing_scanner_is_not_a_pass(self):
+        with mock.patch.object(malware, "scanner", lambda: None):
+            self.assertFalse(malware.scan(self.home, [self.dir])["ok"])
+
+
+class Router(unittest.TestCase):
+    def test_only_a_private_router_address_is_opened(self):
+        for address, fine in (("192.168.1.254", True), ("8.8.8.8", False), ("evil.example", False), ("fe80::1", False)):
+            row = {"target": {"router": address}, "actions": ["router"], "members": []}
+            with mock.patch.object(actions, "run") as run, mock.patch.object(actions.subprocess, "run"):
+                if fine:
+                    actions.perform(row, "router", None, "/x")
+                    run.assert_called_once_with("/usr/bin/open", "http://192.168.1.254/")
+                else:
+                    with self.assertRaises((actions.Refused, ValueError)):
+                        actions.perform(row, "router", None, "/x")
+                    run.assert_not_called()
 
 
 if __name__ == "__main__":

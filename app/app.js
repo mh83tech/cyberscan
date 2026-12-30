@@ -4,14 +4,14 @@ const AREAS = [["apps", "Apps"], ["agents", "AI agents"], ["startup", "Startup i
   ["packages", "Packages"], ["network", "Home network"], ["malware", "Malware"], ["logs", "Activity logs"]];
 const LEVEL = { fix: "Act on this", review: "Decide", info: "Good to know" };
 const INTRO = {
-  apps: "Files nobody can inspect, makers Apple can't confirm, and what app updates changed.",
-  agents: "What Claude Code, Codex, Cursor and others may do without asking, and what runs beside them.",
-  startup: "Programs that start on their own or are online right now and need a look.",
-  protection: "Switches and free tools that keep unknown programs from getting in or sending data out.",
-  packages: "Known security problems in developer packages and editor extensions. Names and versions are sent to OSV.dev, the public list.",
-  network: "Devices on your network, and whether known TV and Amazon trackers can be reached.",
-  malware: "Known malware, found with the free ClamAV scanner. It can take a while.",
-  logs: "What the Mac's own logs say about your mic, camera and screen, and Apple's malware scanner.",
+  apps: "See what your apps are hiding.",
+  agents: "Know what your AI agents can do.",
+  startup: "Control what runs without you.",
+  protection: "Close the gaps in your Mac's defenses.",
+  packages: "Find developer tools with known problems. Names and versions go to OSV.dev.",
+  network: "Stop TVs and speakers from tracking you.",
+  malware: "Find and remove known threats.",
+  logs: "See who used your mic, camera and screen.",
 };
 const ACTIONS = {
   quit: ["Quit app", "quiet", "Quit this app?", "It will be asked to close normally, so you can save your work.", "Quit app"],
@@ -22,21 +22,19 @@ const ACTIONS = {
   firewall: ["Turn on", "solid", "Turn on the Mac firewall?", "It blocks unexpected incoming connections. macOS will ask for your password.", "Turn on"],
   dns: ["Block trackers", "solid", "Block known trackers on this Mac?", "This Mac will use AdGuard's free address lookup. AdGuard will see the site names it looks up.", "Block trackers"],
   guard: ["Turn on guard", "solid", "Turn on the Claude Code guard?", "Claude Code will ask you before it opens saved logins, runs code straight from the internet, deletes your home folder and similar steps. Agents you leave running alone may stop and wait there. It catches common risks, not every one.", "Turn on"],
-  lulu: ["Install LuLu", "solid", "Install LuLu?", "It asks you before an unknown app connects out, so expect questions at first. Programs may wait until you answer.", "Install LuLu"],
-  blockblock: ["Install BlockBlock", "quiet", "Install BlockBlock?", "It warns you when something adds itself to startup.", "Install BlockBlock"],
-  oversight: ["Install OverSight", "quiet", "Install OverSight?", "It warns you when the mic or camera turns on.", "Install OverSight"],
+  router: ["Block for the whole house", "solid", "Open your router's page?", "The two addresses to paste are copied for you. Your router will ask for its own password.", "Copy and open"],
   reveal: ["Show in Finder", "quiet"], ignore: ["Ignore", "quiet"],
 };
 const POINTS = {
-  overview: ["Finds hidden files and altered apps", "Checks what your AI agents are allowed to do", "Shows how to stop or remove what you don't want"],
-  apps: ["Spots files nobody can inspect", "Checks that every maker is who they say"],
-  agents: ["Shows what each agent can do without asking", "Finds hooks, add-ons and hidden instructions"],
-  startup: ["Lists what starts without you", "Turn anything off, and back on later"],
-  protection: ["Checks the switches your Mac already has", "Adds free tools that block unknown connections"],
-  packages: ["Finds versions reported as malware", "Shows what to update first"],
-  network: ["Lists the devices around you", "Tests known TV, Roku and Amazon trackers"],
-  malware: ["Uses the free ClamAV scanner", "Never deletes anything by itself"],
-  logs: ["Shows who used your mic, camera and screen", "Looks back for anything a scan missed"],
+  overview: [["agents", "AI agents"], ["apps", "Apps and startup items"], ["malware", "Malware"]],
+  apps: [["apps", "Hidden files"], ["protection", "Unconfirmed makers"], ["history", "Changes after updates"]],
+  agents: [["protection", "Permissions"], ["startup", "Hooks and add-ons"], ["logs", "Hidden instructions"]],
+  startup: [["startup", "Startup items"], ["network", "Programs online now"], ["history", "Turn off, and undo"]],
+  protection: [["protection", "Firewall"], ["logs", "Disk encryption"], ["network", "Tracker blocking"]],
+  packages: [["packages", "npm and Python tools"], ["apps", "Editor extensions"], ["malware", "Malicious versions"]],
+  network: [["network", "Devices at home"], ["logs", "TV and Amazon trackers"], ["protection", "Whole-home blocking"]],
+  malware: [["apps", "Apps"], ["packages", "Downloads"], ["startup", "Startup items"]],
+  logs: [["agents", "Mic and camera"], ["apps", "Screen recording"], ["malware", "Apple's malware reports"]],
 };
 const ICONS = {
   overview: "M12 3a9 9 0 1 0 9 9M12 12l6.500-6.500M12 7.500a4.500 4.500 0 1 0 4.500 4.500",
@@ -50,10 +48,10 @@ const ICONS = {
   logs: "M6 4h12v16H6zM9 9h6M9 12.500h6M9 16h3.500",
   history: "M4 12a8 8 0 1 0 2.500-5.800M4 4.500v3.500h3.500M12 8v4.500l3 1.800",
 };
-const STEPS = { full: ["apps", "agents", "startup", "protection", "logs"], agents: ["apps", "agents"], claude: ["apps", "agents"] };
-const STAGE = [[/agent/i, "agents"], [/startup/i, "startup"], [/protection/i, "protection"], [/logs/i, "logs"]];
+const STEPS = { full: ["apps", "agents", "startup", "protection", "logs", "malware"], agents: ["apps", "agents"], claude: ["apps", "agents"] };
+const STAGE = [[/malware/i, "malware"], [/agent/i, "agents"], [/startup/i, "startup"], [/protection/i, "protection"], [/logs/i, "logs"]];
 const $ = id => document.getElementById(id);
-let state = { result: null, history: [], alerts: [], watch: "off", clamav: false }, view = "overview", open = null, busy = null, progress = null, looked = null;
+let state = { result: null, history: [], alerts: [], watch: "off" }, view = "overview", open = null, busy = null, progress = null, looked = null;
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -207,13 +205,13 @@ function row(f) {
   if (!shown) return box;
   const button = (action, member) => el("button", { class: ACTIONS[action][1], disabled: changing, on: () => act(f, action, member) }, ACTIONS[action][0]);
   box.append(el("div", { class: "detail" }, el("p", {}, f.what), el("p", { class: "todo" }, f.done || f.todo),
-    f.done || f.ignored ? null : el("div", { class: "row" }, ...f.actions.map(a => button(a))),
+    f.done || f.ignored ? null : el("div", { class: "row" }, ...f.actions.filter(a => ACTIONS[a]).map(a => button(a))),
     ...f.members.map(m => el("div", { class: "member" }, el("span", {}, m.label), m.done ? el("span", { class: "done" }, "Off") : button("startup_off", m))),
     f.evidence.length ? el("div", { class: "evidence" }, ...f.evidence.map(e => el("div", {}, e))) : null));
   return box;
 }
 
-const points = key => el("ul", { class: "points" }, ...POINTS[key].map(p => el("li", {}, p)));
+const points = key => el("ul", { class: "points" }, ...POINTS[key].map(([sign, label]) => el("li", {}, icon(sign), label)));
 const scan = (label, on) => el("button", { class: "scan", on, disabled: changing }, label);
 const small = (label, on) => el("button", { class: "quiet", on }, label);
 const openReport = () => engine("report").catch(e => toast(e.message, { bad: true }));
@@ -221,31 +219,26 @@ const openReport = () => engine("report").catch(e => toast(e.message, { bad: tru
 const landing = (key, title, text, button, ...extra) => [el("div", { class: "landing" },
   el("div", { class: "hero" }, el("div", {}, el("h1", {}, title), el("p", {}, text), points(key), ...extra), art(key)),
   el("div", { class: "dock" }, button))];
-const header = (key, title, text, buttons, meta = "") => el("div", { class: "hero compact" },
-  el("div", {}, el("h1", {}, title), el("p", {}, text), el("div", { class: "row" }, ...buttons), meta ? el("p", { class: "meta" }, meta) : null), art(key));
+// Every section opens the same way: a title, one short line and three things it covers.
+const header = (key, title, text, buttons) => el("div", { class: "hero compact" },
+  el("div", {}, el("h1", {}, title), el("p", {}, text), points(key), el("div", { class: "row" }, ...buttons)), art(key));
 
 function overview() {
-  const r = state.result, quick = [small("Check Claude", () => sweep("claude")), small("Check AI agents", () => sweep("agents"))];
-  if (!r) return landing("overview", "Find out what's running on your Mac", "One sweep checks your apps, AI agents, startup items, protection and activity logs. Nothing is changed or uploaded.",
-    scan("Scan", () => sweep("full")), el("div", { class: "row" }, ...quick));
-  const rows = live(), fix = count(rows, "fix"), review = count(rows, "review");
-  const left = AREAS.filter(([key]) => !r.areas.includes(key)).map(([, label]) => label.toLowerCase());
-  const title = fix ? `${plural(fix, "thing needs", "things need")} your attention` : review ? "Nothing urgent" : "Your Mac looks good";
-  const text = (fix ? "Start with the list below." : review ? "" : "Nothing in this scan needs you.")
-    + (review ? ` ${plural(review, "other item is", "other items are")} for you to decide when you have time.`.replace(fix ? "" : "other ", "") : "")
-    + (left.length ? ` Not checked yet: ${list(left)}.` : "");
+  const r = state.result;
+  if (!r) return landing("overview", "Know what's on your Mac", "One scan for apps, AI agents and malware.", scan("Scan", () => sweep("full")));
+  const rows = live(), fix = count(rows, "fix"), top = rows.filter(f => f.level === "fix").slice(0, 3);
   const mode = (key, label) => el("button", { "aria-pressed": String(state.watch === key), disabled: changing, on: () => setWatch(key) }, label);
-  const top = rows.filter(f => f.level === "fix").slice(0, 3);
   return [
-    header("overview", title, text.trim(), [el("button", { class: "solid", on: () => sweep("full") }, "Scan again"), small("Check Claude", () => sweep("claude")), small("Open report", openReport)],
-      `${r.scope === "full" ? "Last scan" : r.scope_name} ${when(r.at)}. ${plural(r.checked.length, "app or tool", "apps and tools")} checked.`),
-    ...(r.notes.length ? [el("h2", {}, "Result"), ...r.notes.map(n => el("p", {}, n))] : []),
+    header("overview", fix ? `${plural(fix, "thing needs", "things need")} your attention` : "Your Mac looks good", fix ? "Fix them here in a click." : "Nothing urgent was found.",
+      [el("button", { class: "solid", on: () => sweep("full") }, "Scan again"), small("Check Claude", () => sweep("claude")), small("Open report", openReport)]),
+    ...r.notes.map(n => el("p", { class: "note" }, n)),
     ...(top.length ? [el("div", { class: "first" }, ...stagger(top.map(row)))] : []),
     el("div", { class: "tiles" }, ...stagger(AREAS.map(([key, label]) => {
       const [level, words] = areaState(key);
       return el("button", { class: "tile", on: () => go(key) }, el("img", { src: `art/${key}.webp`, alt: "" }), el("strong", {}, label), el("span", { class: level }, words));
     }))),
-    el("div", { class: "routine" }, el("span", {}, "Check automatically"), el("div", { class: "segment" }, mode("off", "Off"), mode("daily", "Daily at 9"), mode("allday", "All day"))),
+    el("div", { class: "routine" }, el("span", {}, "Check automatically"), el("div", { class: "segment" }, mode("off", "Off"), mode("daily", "Daily at 9"), mode("allday", "All day")),
+      el("span", { class: "last" }, `Last scan ${when(r.at)}`)),
     ...(state.alerts.length ? [el("h2", {}, "Recent alerts"), ...state.alerts.slice(0, 5).map(a => el("p", {}, `${when(a.at)}: ${a.text.replace(/[*`]/g, "")}`))] : []),
   ];
 }
@@ -267,21 +260,16 @@ function lookedCard() {
 }
 function area(key) {
   const label = AREAS.find(a => a[0] === key)[1], checked = state.result && state.result.areas.includes(key);
-  const network = () => job("network", {}, "Checking your home network");
-  const malware = async () => {
-    if (state.clamav || await ask("Install ClamAV?", "It is a free, open source malware scanner from Cisco, about 150 MB. macOS will ask for your password.", "Install and scan")) job("malware", {}, "Scanning for malware");
+  const network = async () => {
+    if (await ask("Is this your own network?", "This looks at the devices around you, so only run it at home, not at work or on public Wi-Fi.", "Yes, scan it")) job("network", {}, "Checking your home network");
   };
-  const packages = () => job("packages", {}, "Checking your packages");
-  const run = { network, malware, packages, agents: () => sweep("agents") }[key] || (() => sweep("full"));
-  const warning = key === "network" ? " Only run this on your own network, not at work or on public Wi-Fi." : "";
+  const run = { network, malware: () => job("malware", {}, "Checking for malware"), packages: () => job("packages", {}, "Checking your packages"), agents: () => sweep("agents") }[key]
+    || (() => sweep("full"));
   const extra = key === "agents" ? [small("Check before you install", lookInside)] : [], cards = key === "agents" ? [guardCard(), lookedCard()].filter(Boolean) : [];
-  if (!checked) return [...landing(key, label, INTRO[key] + warning, scan("Scan", run), ...(extra.length ? [el("div", { class: "row" }, ...extra)] : [])), ...cards];
+  if (!checked) return [...landing(key, label, INTRO[key], scan("Scan", run), ...(extra.length ? [el("div", { class: "row" }, ...extra)] : [])), ...cards];
   const all = state.result.findings.filter(f => f.area === key), current = all.filter(f => !f.ignored), ignored = all.filter(f => f.ignored);
-  const fix = count(live(key), "fix"), review = count(live(key), "review");
-  const sum = [fix && `${fix} to act on`, review && `${review} to decide`].filter(Boolean).join(", ");
-  return [header(key, label, INTRO[key] + warning, [el("button", { class: "solid", on: run }, "Scan again"), ...extra]), ...cards,
-    el("h2", {}, sum || (current.length ? "Nothing to act on" : "Clear")),
-    ...(current.length ? stagger(current.map(row)) : [el("p", {}, "Nothing here needs a look.")]),
+  return [header(key, label, INTRO[key], [el("button", { class: "solid", on: run }, "Scan again"), ...extra]), ...cards,
+    el("div", { class: "first" }, ...(current.length ? stagger(current.map(row)) : [el("p", {}, "All clear.")])),
     ...(ignored.length ? [el("h2", {}, "Ignored"), ...ignored.map(row)] : [])];
 }
 function history() {

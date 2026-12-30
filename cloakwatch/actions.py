@@ -1,6 +1,7 @@
 """Everything that changes this Mac. Each action works on a saved finding, never on a path sent by the window,
 checks that it really worked, and writes down how to reverse it."""
 import hashlib
+import ipaddress
 import json
 import os
 import plistlib
@@ -8,6 +9,7 @@ import re
 import shlex
 import shutil
 import stat
+import subprocess
 import time
 
 from . import detect, system, tools
@@ -336,10 +338,13 @@ def perform(finding, action, member, folder):
         if not names:
             raise Refused("No connection was changed. macOS may need an admin account, or a custom DNS is already set.")
         return "Known trackers are blocked on %s." % ", ".join(names), {"op": "dns_off", "names": names}
-    if action in ("lulu", "blockblock", "oversight"):
-        if not tools.install(folder, action):
-            raise Refused("It was not installed. You can get it from https://objective-see.org/tools.html")
-        return "Its installer is open. Finish there. To remove it later, use its menu bar icon.", None
+    if action == "router":
+        address = ipaddress.ip_address(target["router"])
+        if address.version != 4 or not address.is_private:
+            raise Refused("Your router was not found. Scan again.")
+        subprocess.run(["/usr/bin/pbcopy"], input="94.140.14.14\n94.140.15.15", text=True)
+        run("/usr/bin/open", "http://%s/" % address)
+        return "Addresses copied and your router's page is open. Look for DNS there. Note the old values first.", None
     raise Refused("Unknown action.")
 
 

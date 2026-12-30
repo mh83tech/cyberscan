@@ -7,7 +7,7 @@ import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 
-from . import __version__, actions, agents, cli, detect, findings, home, logs, packages, report, system, tools
+from . import __version__, actions, agents, cli, detect, findings, home, logs, malware, packages, report, system, tools
 
 LAST = "last.json"
 SCOPES = {"full": "Full sweep", "claude": "Claude check", "agents": "AI agent check"}
@@ -87,16 +87,18 @@ def sweep(scope="full", tell=lambda e: None):
         tell({"event": "stage", "name": "Checking startup items and connections"})
         rows += findings.from_startup(system.startup_items()) + findings.from_connections(system.connections())
         tell({"event": "stage", "name": "Checking protection"})
-        missing = [(key, name, what) for name, (key, what) in cli.TOOLS.items()
-                   if not cli.installed(name) and not (name == "LuLu" and system.outgoing_firewall())]
-        rows += findings.from_protection(system.protections(), missing, bool(tools.dns_services()))
+        rows += findings.from_protection(system.protections(), bool(tools.dns_services()))
         tell({"event": "stage", "name": "Reading activity logs"})
         rows += findings.from_logs(logs.check())
         areas += ["startup", "protection", "logs"]
+        if malware.scanner():
+            tell({"event": "stage", "name": "Checking for malware"})
+            rows += malware_check(tell, stage=True)
+            areas.append("malware")
         # Keep the last packages, network and malware results: they are run separately and would otherwise vanish.
         before = read(LAST, {})
         for area in ("packages", "network", "malware"):
-            if area in before.get("areas", []):
+            if area in before.get("areas", []) and area not in areas:
                 areas.append(area)
                 rows += [f for f in before["findings"] if f["area"] == area]
     result = pack(scope, rows, apps, changes, areas, notes)
@@ -177,13 +179,16 @@ def guard_status():
     return {"on": actions.guard_state(cli.HOME), "stops": stops[-20:][::-1], "today": sum(s["at"].startswith(time.strftime("%Y-%m-%d")) for s in stops)}
 
 
-def malware(tell=lambda e: None):
-    if not tools.clamav():
-        tell({"event": "stage", "name": "Getting ClamAV (150 MB). macOS will ask for your password"})
-        if not tools.install(cli.HOME, "clamav"):
-            raise actions.Refused("ClamAV was not installed, so nothing was scanned.")
-    tell({"event": "stage", "name": "Scanning files for known malware"})
-    return add_area("malware", findings.from_malware(tools.malware_scan(cli.HOME, tools.malware_targets())))
+def malware_check(tell=lambda e: None, stage=False):
+    def step(done, total):
+        tell({"event": "stage", "name": "Checking for malware, %d of %d files" % (done, total)} if stage else
+             {"event": "progress", "done": done, "total": total, "name": "files checked"})
+    return findings.from_malware(malware.scan(cli.HOME, malware.places(), step))
+
+
+def malware_only(tell=lambda e: None):
+    tell({"event": "stage", "name": "Finding programs and downloads"})
+    return add_area("malware", malware_check(tell))
 
 
 def act(ident, action, member=None):
@@ -204,7 +209,7 @@ def act(ident, action, member=None):
         history.append({"n": max([h["n"] for h in history] or [0]) + 1, "at": time.strftime("%Y-%m-%d %H:%M"), "text": text,
                         "undo": undo, "undone": False})
         write("history.json", history)
-    if action not in ("ignore", "reveal", "quit"):
+    if action not in ("ignore", "reveal", "quit", "router"):
         if member:
             for m in finding["members"]:
                 if m["id"] == member:
@@ -248,7 +253,7 @@ def status():
     return {"version": __version__, "result": read(LAST, None), "watch": cli.watch_mode(), "last_check": state.get("last_tick"),
             "alerts": state.get("alerts", [])[-20:][::-1],
             "history": [{k: h[k] for k in ("n", "at", "text", "undone")} for h in read("history.json", [])[::-1][:50]],
-            "clamav": bool(tools.clamav()), "guard": guard_status(), "others": system.other_security()}
+            "guard": guard_status(), "others": system.other_security()}
 
 
 def watch(mode):
@@ -285,7 +290,7 @@ def serve():
             "status": status, "glance": glance, "report": open_report,
             "packages": lambda: packages_check(tell),
             "sweep": lambda: sweep(args.get("scope", "full"), tell),
-            "network": lambda: network(tell), "malware": lambda: malware(tell),
+            "network": lambda: network(tell), "malware": lambda: malware_only(tell),
             "act": lambda: act(str(args["id"]), str(args["action"]), args.get("member")),
             "undo": lambda: undo(int(args["n"])), "guard_off": guard_off, "check": lambda: check(str(args["path"])), "watch": lambda: watch(str(args["mode"])),
         }[request["cmd"]]()

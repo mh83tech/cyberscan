@@ -155,24 +155,17 @@ def from_guard(on):
                  "Turn on the guard. Claude Code will then stop and ask you before steps like these.", "guard", ["guard", "ignore"])]
 
 
-def from_protection(rows, tools_missing, dns_ready):
+def from_protection(rows, dns_ready):
     out = []
     for p in rows:
-        if p["on"]:
+        if p["on"] or p["name"] == "Outgoing firewall":
             continue
         action = {"Incoming firewall": ["firewall"]}.get(p["name"], [])
-        if p["name"] == "Outgoing firewall":
-            continue  # covered by LuLu below
         out.append(make("protection", "fix", "%s is off" % p["name"], "Your Mac has this built in, but it is not switched on.",
                         "Turn it on." if action else "Fix: " + p["fix"], p["name"], action + ["ignore"]))
     if dns_ready:
-        out.append(make("protection", "review", "Known trackers are not blocked on this Mac",
-                        "This Mac uses your provider's address lookup, which blocks nothing.",
-                        "Switch to AdGuard's free lookup. AdGuard will then see the site names this Mac looks up.", "dns", ["dns", "ignore"]))
-    for key, name, what in tools_missing:
-        out.append(make("protection", "review" if key == "lulu" else "info", "%s is not installed" % name,
-                        "Free and open source. It %s, and it stays running in the background." % what,
-                        "Install it if you want that. Its own window opens and macOS asks you to approve it.", key, [key, "ignore"]))
+        out.append(make("protection", "review", "Known trackers are not blocked on this Mac", "Apps here can reach known tracking addresses.",
+                        "Block them with AdGuard's free lookup. AdGuard will then see the site names this Mac looks up.", "dns", ["dns", "ignore"]))
     return out
 
 
@@ -202,9 +195,10 @@ def from_network(result):
     if is_open:
         out.append(make("network", "review", "%d of %d known TV and Amazon trackers can be reached from this network" % (len(is_open), len(result["trackers"])),
                         "This shows what a TV or speaker here could reach, not what one sent.",
-                        "Turn off tracking in each device's privacy settings. To block it for the whole house, set your router's DNS servers to "
-                        "94.140.14.14 and 94.140.15.15, and write down the old ones first.",
-                        "open|" + result["network"]["router"], ["ignore"], ["%s: %s" % (t["for"], t["address"]) for t in is_open]))
+                        "Block them for the whole house. This copies the two addresses and opens your router's page. Paste them there as DNS "
+                        "servers, save, then scan again to confirm.",
+                        "open|" + result["network"]["router"], ["router", "ignore"], ["%s: %s" % (t["for"], t["address"]) for t in is_open],
+                        target={"router": result["network"]["router"]}))
     if unknown:
         out.append(make("network", "info", "%d tracker addresses could not be checked" % len(unknown), "The lookup gave no useful answer.",
                         "Check again later.", "unknown", ["ignore"], [t["address"] for t in unknown]))
@@ -217,11 +211,11 @@ def from_network(result):
 def from_malware(result):
     if not result["ok"]:
         return [make("malware", "review", "The malware scan did not finish", result["why"] or "Unknown error.", "Run it again.", "failed")]
-    out = [make("malware", "fix", "%s matches known malware" % os.path.basename(path), "ClamAV calls it %s. Scanners can be wrong." % name,
-                "Look the name up, then move the file to the Trash.", "%s|%s" % (path, name), ["trash_file", "reveal", "ignore"], [path],
+    out = [make("malware", "fix", "%s matches known malware" % os.path.basename(path), "It matches Apple's malware rule %s. Rules can be wrong." % name,
+                "Move it to the Trash. You can put it back if it turns out to be safe.", "%s|%s" % (path, name), ["trash_file", "reveal", "ignore"], [path],
                 target={"path": path}) for path, name in result["infected"]]
-    out.append(make("malware", "info", "%s files scanned, %d matched" % (format(result["files"], ","), len(result["infected"])),
-                    "%d files could not be read." % result["unread"] if result["unread"] else "Checked against ClamAV's list of known malware.",
+    out.append(make("malware", "info", "%s programs, scripts and downloads checked" % format(result["files"], ","),
+                    "%d could not be read or were too large." % result["unread"] if result["unread"] else "Checked with Apple's malware rules, version %s." % result["rules"],
                     "Nothing to do." if not result["infected"] else "See the matches above.", "done"))
     return out
 

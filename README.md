@@ -22,10 +22,10 @@ Free and open source. The checks run on your Mac and Cloakwatch never uploads yo
 ./run check DIR  # look inside a skill, plugin or add-on before you install it; runs nothing
 ./run packages   # known problems in developer packages and editor extensions, from OSV.dev
 ./run logs       # look back 24 hours: mic, camera and screen use, Apple malware results, installs
-./run malware    # scan for known malware with ClamAV; reports only
+./run malware    # scan programs, scripts and downloads with Apple's own malware rules; reports only
 ./run home       # check your home network for TV, Roku and Amazon trackers; changes nothing
 ./run daily      # quick check of what changed since last time
-./run protect    # daily check, Mac firewall, tracker-blocking DNS and LuLu, after one yes (--full adds BlockBlock and OverSight)
+./run protect    # daily check, Mac firewall and tracker-blocking DNS, after one yes
 ./run watch daily   # check every day at 9am
 ./run watch allday  # check every hour and whenever an app or startup item changes
 ./run watch         # is it on, did it miss a check, recent alerts
@@ -47,9 +47,9 @@ Needs macOS and Python 3.9 or newer (part of Apple's free command line tools).
 | **Before you install** | Reads a skill, plugin or add-on folder for hidden text, compiled programs, install scripts and code that could take saved logins. |
 | **Packages** | Checks tools installed with npm, uv and pipx, and VS Code, Cursor and Windsurf extensions, against [OSV.dev](https://osv.dev). |
 | **Menu bar** | Shows what needs attention, which AI agents are running, and CPU, memory, disk and network. It measures only while it is open. |
-| **Malware** | Runs [ClamAV](https://www.clamav.net), a free open source scanner, when you ask. It never deletes anything. |
+| **Malware** | Checks programs, scripts and downloads against the malware rules Apple ships on every Mac (XProtect), with a small scanner built on [YARA](https://github.com/VirusTotal/yara). It only reports; you decide what goes to the Trash. |
 | **Home** | Lists devices on your network, tests whether known Samsung, LG, Vizio, Roku and Amazon tracker addresses are open, and gives the exact steps to block them. |
-| **Protect** | Turns on the Mac firewall, sets this Mac to AdGuard's free tracker-blocking DNS (only if you have no custom DNS), and installs [LuLu](https://objective-see.org/products/lulu.html), which asks before an unknown app connects out. Optional: [BlockBlock](https://objective-see.org/products/blockblock.html) for startup items and [OverSight](https://objective-see.org/products/oversight.html) for the mic and camera. |
+| **Protect** | Turns on the Mac firewall and sets this Mac to AdGuard's free tracker-blocking DNS (only if you have no custom DNS). The firewall stops incoming connections, not outgoing ones. |
 | **Logs** | Looks back through the Mac's own logs for what a scan can miss: which apps used the mic, camera or screen, what Apple's malware scanner reported, and what was installed. Needs an admin account; if it cannot look, it says so. |
 | **Watch** | Daily at 9am, or all day (hourly, and when an app or startup item changes). Rechecks only what changed, notifies you, then exits. After a gap it looks back over the missed time, up to a week. |
 
@@ -70,12 +70,12 @@ It has no list of names to look for. We ran it on four real Claude Desktop versi
 - **The agent check reads settings, not behaviour.** It cannot see what an agent does while it works, or settings kept inside one project folder.
 - **It can be evaded** by code that is not encrypted, is scrambled to look like ordinary data, or is downloaded later.
 - **A firewall cannot separate hidden data from normal traffic** when both go to the same company. For that, close the app or block it fully.
-- **It does not replace CrowdStrike, antivirus or updates.** ClamAV finds known malware when you run it. It does not watch live behaviour all day like CrowdStrike does. On a work computer, ask IT before installing the extra tools.
+- **It does not replace CrowdStrike, antivirus or updates.** The malware scan looks for what Apple's rules know, when you run it. It does not watch live behaviour all day.
 - **The home check tests your network, not each device.** It cannot see what a TV sent, stop a device that uses its own DNS, or stop a company selling data it already has. Blocking needs a change on your router, which Cloakwatch explains but does not make.
-- LuLu, BlockBlock and OverSight stay running in the background. macOS only for now.
+- It cannot ask you before an app connects out. macOS only for now.
 
 ## Credits
 
-[Symbolic Software](https://symbolic.software/blog/2026-12-29-umber-finch/) and [Umber-Finch-check](https://github.com/LayoutXML/Umber-Finch-check) for the public analysis. [ClamAV](https://www.clamav.net) by Cisco Talos. [Objective-See](https://objective-see.org) for LuLu, BlockBlock and OverSight. [AdGuard](https://adguard-dns.io/en/public-dns.html) for the free filtering DNS. If you want a full network monitor, look at [Wiretap](https://github.com/aixisstudio/Wiretap); on Windows, [WinSight](https://github.com/ClementG91/winsight).
+[Symbolic Software](https://symbolic.software/blog/2026-12-29-umber-finch/) and [Umber-Finch-check](https://github.com/LayoutXML/Umber-Finch-check) for the public analysis. [YARA](https://github.com/VirusTotal/yara) by VirusTotal (BSD license). [AdGuard](https://adguard-dns.io/en/public-dns.html) for the free filtering DNS. If you want a full network monitor, look at [Wiretap](https://github.com/aixisstudio/Wiretap); on Windows, [WinSight](https://github.com/ClementG91/winsight).
 
 MIT license.

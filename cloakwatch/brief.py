@@ -5,8 +5,8 @@ import re
 from . import agents, api, system
 
 VERBS = {"quit": "Quit it", "trash": "Move it to the Trash", "trash_file": "Move the file to the Trash", "fix": "Change the setting",
-         "firewall": "Turn on the firewall", "guard": "Turn on the Claude Code guard", "dns": "Block known trackers on this Mac", "lulu": "Install LuLu",
-         "blockblock": "Install BlockBlock", "oversight": "Install OverSight"}
+         "firewall": "Turn on the firewall", "guard": "Turn on the Claude Code guard", "dns": "Block known trackers on this Mac",
+         "router": "Open the router page to block trackers for the whole house"}
 
 
 def running():

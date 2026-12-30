@@ -214,6 +214,11 @@ def from_malware(result):
     out = [make("malware", "fix", "%s matches known malware" % os.path.basename(path), "It matches Apple's malware rule %s. Rules can be wrong." % name,
                 "Move it to the Trash. You can put it back if it turns out to be safe.", "%s|%s" % (path, name), ["trash_file", "reveal", "ignore"], [path],
                 target={"path": path}) for path, name in result["infected"]]
+    if result["blocked"]:
+        names = [os.path.basename(p) or p for p in result["blocked"]]
+        out.append(make("malware", "review", "%s could not be checked" % " and ".join(names), "macOS did not allow this app to look there.",
+                        "Open System Settings > Privacy & Security > Files and Folders, allow it, then scan again.", "blocked|" + ",".join(names), ["ignore"],
+                        result["blocked"]))
     out.append(make("malware", "info", "%s programs, scripts and downloads checked" % format(result["files"], ","),
                     "%d could not be read or were too large." % result["unread"] if result["unread"] else "Checked with Apple's malware rules, version %s." % result["rules"],
                     "Nothing to do." if not result["infected"] else "See the matches above.", "done"))

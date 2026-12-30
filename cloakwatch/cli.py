@@ -419,8 +419,10 @@ def cmd_malware(args):
     if not result["ok"]:
         print("NOT FINISHED: %s" % result["why"])
         return 2
+    for path in result["blocked"]:
+        print("NOT CHECKED: macOS did not allow access to %s" % path)
     print("%d files checked, %d matched, %d could not be read or were too large." % (result["files"], len(result["infected"]), result["unread"]))
-    return 3 if result["infected"] else 0
+    return 3 if result["infected"] else 2 if result["blocked"] else 0
 
 
 def cmd_home(args):

@@ -583,6 +583,22 @@ class Malware(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertEqual(findings.from_malware(result)[0]["level"], "review")
 
+    def test_blocked_folder_is_not_a_pass(self):
+        os.chmod(self.dir, 0)
+        self.addCleanup(os.chmod, self.dir, 0o700)
+        files, _, blocked = malware.candidates([self.dir, self.dir + "-missing"])
+        self.assertEqual((files, blocked), ({}, [self.dir]))
+        rows = findings.from_malware({"ok": True, "why": "", "infected": [], "files": 0, "unread": 0, "fresh": 0, "rules": "1", "blocked": blocked})
+        self.assertIn("review", [r["level"] for r in rows])
+
+    def test_library_text_in_apps_is_skipped_but_programs_are_not(self):
+        inside = os.path.join(self.dir, "A.app", "Contents")
+        os.makedirs(inside)
+        for name, text in (("lib.py", "x = 1234"), ("run", "#!/bin/sh")):
+            with open(os.path.join(inside, name), "w") as f:
+                f.write(text)
+        self.assertEqual([os.path.basename(p) for p in malware.candidates([self.dir])[0]], ["run"])
+
     def test_missing_scanner_is_not_a_pass(self):
         with mock.patch.object(malware, "scanner", lambda: None):
             self.assertFalse(malware.scan(self.home, [self.dir])["ok"])

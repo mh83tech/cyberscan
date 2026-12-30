@@ -794,6 +794,22 @@ class Protect(unittest.TestCase):
         self.assertEqual((row["name"], row["copies"], len(row["parts"])), ("One", 3, 1))
         self.assertIn("1 app can", findings.from_trackers(apps)[0]["title"])
 
+    def test_cancelled_password_is_said(self):
+        with mock.patch.object(actions, "admin", mock.Mock(side_effect=actions.Refused("cancelled"))):
+            done, problems = protect.apply(["mac:firewall", "tracker:Sift"], self.folder, self.home)
+        self.assertEqual(done, [])
+        self.assertEqual(problems, ["You cancelled the password window, so the Mac firewall is still off.",
+                                    "You cancelled the password window, so Sift can still be reached."])
+
+    def test_own_copy_protected_app_is_not_a_warning(self):
+        app = {"name": "Mine", "path": "/A/Mine.app", "id": "x.mine", "version": "1", "fake_entries": 2, "locked": [], "capabilities": [],
+               "trackers": [], "errors": [], "files": 10,
+               "signer": "Developer ID Application: Me (ABCDE12345)"}
+        with mock.patch.object(findings, "OWN", {"ABCDE12345"}):
+            self.assertEqual([(f["level"], f["title"]) for f in findings.from_app(app)], [("info", "Mine is copy-protected and signed by you")])
+        with mock.patch.object(findings, "OWN", set()):
+            self.assertEqual([f["level"] for f in findings.from_app(app)], ["review"])
+
     def test_firewall_failure_is_said(self):
         with mock.patch.object(actions, "admin", lambda c: False):
             done, problems = protect.apply(["mac:firewall"], self.folder, self.home)

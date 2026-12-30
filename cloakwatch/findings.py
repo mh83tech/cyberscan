@@ -11,6 +11,24 @@ AI_APPS = ("com.anthropic.", "com.openai.", "com.todesktop.230313mzl4w4u92", "co
 AI_NAMES = ("claude", "codex", "chatgpt", "cursor", "windsurf", "antigravity", "devin", "opencode", "goose", "kiro", "zcode")
 
 
+def own_teams():
+    """Developer teams whose signing certificate is on this Mac: apps signed with them were built here."""
+    global OWN
+    if OWN is None:
+        from .system import run
+        OWN = set(re.findall(r'"(?:Developer ID Application|Apple Distribution|Apple Development): [^"]*\(([A-Z0-9]{10})\)"',
+                             run("/usr/bin/security", "find-identity", "-v", "-p", "codesigning")[1]))
+    return OWN
+
+
+def signed_here(signer):
+    team = re.search(r"\(([A-Z0-9]{10})\)$", signer or "")
+    return bool(team) and team[1] in own_teams()
+
+
+OWN = None
+
+
 def make(area, level, title, what, todo, key, actions=(), evidence=(), members=(), target=None):
     ident = hashlib.sha256(("%s|%s" % (area, key)).encode()).hexdigest()[:12]
     return {"id": ident, "area": area, "level": level, "title": title, "what": what, "todo": todo, "evidence": list(evidence),
@@ -43,7 +61,13 @@ def from_app(a):
                         "Nobody has vouched for this app. That is normal for something you built yourself.",
                         "If you downloaded it, check that you trust where it came from.",
                         "unsigned|%s" % a["path"], buttons, [a["path"]], target=target))
-    if a.get("fake_entries"):
+    if a.get("fake_entries") and signed_here(a["signer"]):
+        out.append(make("apps", "info", "%s is copy-protected and signed by you" % a["name"],
+                        "It contains %d fake file entries that stop inspection tools, which is normal copy protection. "
+                        "It is signed with your own developer certificate on this Mac. The rest of the app was still checked." % a["fake_entries"],
+                        "Nothing to do.",
+                        "fake|%s|%s" % (a["path"], a["version"]), ["reveal", "ignore"], ["Signed by: " + a["signer"]], target=target))
+    elif a.get("fake_entries"):
         out.append(make("apps", "review", "%s is built to resist inspection" % a["name"],
                         "It contains %d fake file entries that break inspection tools. This is often copy protection. "
                         "The rest of the app was still checked." % a["fake_entries"],

@@ -304,18 +304,20 @@ def apply(ids, folder, home=None):
     hosts = [h for c in companies for h in todo[c]]
     wall = "mac:firewall" in ids
     commands = ([trackers.block_command(hosts)] if hosts else []) + ([[actions.FIREWALL, "--setglobalstate", "on"]] if wall else [])
+    cancelled = False
     if commands:
         try:
             actions.admin(commands[0] if len(commands) == 1 else ["/bin/sh", "-c", "; ".join(shlex.join(c) for c in commands)])
         except actions.Refused:
-            pass  # cancelled: the checks below say what did not happen
+            cancelled = True  # the checks below say what did not happen
+    why = "You cancelled the password window, so " if cancelled else ""
     if wall:
         if firewall_on():
             done.append({"id": "mac:firewall", "text": "Mac firewall turned on", "undo": {"op": "firewall_off", "protect": "mac:firewall"}})
         else:
-            problems.append("The Mac firewall is still off.")
+            problems.append(why + "the Mac firewall is still off." if why else "The Mac firewall is still off.")
     if hosts and not set(hosts) <= trackers.blocked():
-        problems.append("macOS did not allow the blocking, so %s can still be reached." % ", ".join(companies))
+        problems.append((why or "macOS did not allow the blocking, so ") + "%s can still be reached." % ", ".join(companies))
     elif hosts:
         left = still_reachable(hosts)
         if left:

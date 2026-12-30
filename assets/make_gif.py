@@ -73,7 +73,7 @@ def problem(f, t):
 
 
 def scan(f, t):
-    f.text(60, 50, "Cloakwatch checks what changed.", "title", k=ease(t, 0))
+    f.text(60, 50, "CyberScan checks what changed.", "title", k=ease(t, 0))
     f.text(60, 96, "Every day at 9am. Then it exits.", "body", DIM, ease(t, 0.2))
     rows = [("main.js", "readable"), ("icon.png", "real image"), ("fonts.woff2", "real font"), ("????????.bin", "encrypted, no label")]
     beam = 150 + 280 * max(0.0, min(1.0, (t - 0.6) / 2.2))
@@ -95,7 +95,7 @@ def layers(f, t):
     f.text(60, 40, "Then each layer covers a different attack.", "title", k=ease(t, 0))
     f.text(76, 98, "ATTACK", "sbold", DIM, ease(t, 0.2))
     f.text(560, 98, "WHO CATCHES IT", "sbold", DIM, ease(t, 0.2))
-    rows = [("Hidden code in an update", "Cloakwatch", "alerts you", AMBER),
+    rows = [("Hidden code in an update", "CyberScan", "alerts you", AMBER),
             ("Unknown app sends data out", "LuLu", "asks first, can block", GREEN),
             ("Program adds itself to startup", "BlockBlock", "asks first, can block", GREEN),
             ("Mic or camera turns on", "OverSight", "alerts you", AMBER),
@@ -141,10 +141,10 @@ def house(f, t):
 
 
 def finish(f, t):
-    f.text(480, 110, "Cloakwatch", "huge", k=ease(t, 0), anchor="ma")
+    f.text(480, 110, "CyberScan", "huge", k=ease(t, 0), anchor="ma")
     f.text(480, 178, "See what your apps are hiding.", "body", DIM, ease(t, 0.2), "ma")
     f.box(290, 240, 380, 64, "#1f6f33", GREEN, ease(t, 0.5), 12)
-    f.text(480, 259, "Start Cloakwatch", "bold", k=ease(t, 0.5), anchor="ma", bg="#1f6f33")
+    f.text(480, 259, "Start CyberScan", "bold", k=ease(t, 0.5), anchor="ma", bg="#1f6f33")
     f.text(480, 336, "One click. One yes. You approve each tool with macOS.", "body", k=ease(t, 0.9), anchor="ma")
     f.text(480, 400, "Runs on your Mac. Uploads nothing. One command to undo.", "body", DIM, ease(t, 1.2), "ma")
     f.text(480, 452, "It cannot catch everything. Keep your antivirus.", "small", DIM, ease(t, 1.5), "ma")

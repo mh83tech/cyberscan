@@ -1,16 +1,54 @@
-# CyberScan
+<p align="center"><img src="assets/brand/icon-256.png" width="128" alt="CyberScan icon"></p>
 
-**One security check for your Mac, your AI agents and your home network.**
+<h1 align="center">CyberScan</h1>
 
-In December 2026, Claude Desktop shipped an encrypted component that collected details about people's computers. It was found because developers took the app apart by hand. CyberScan looks for that kind of hidden file in every app you have, and checks again each day for apps that changed.
+<p align="center"><b>See what your apps are hiding. Stop the tracking in one press.</b><br>
+A free, open-source security check for your Mac, your AI agents and your home network.</p>
 
-Free and open source. The checks run on your Mac and CyberScan never uploads your files or results. The packages check sends package names and versions to OSV.dev when you ask for it. The home check looks up tracker addresses. It downloads tools only after you say yes.
+<p align="center"><a href="../../releases/latest"><b>Download for Mac</b></a> &nbsp;·&nbsp; macOS 11 or newer &nbsp;·&nbsp; signed and notarized by Apple &nbsp;·&nbsp; MIT license</p>
+
+<p align="center"><img src="assets/screens/overview.webp" width="760" alt="CyberScan overview after a scan"></p>
+
+## Why it exists
+
+In December 2026, Claude Desktop shipped an encrypted component that collected details about people's computers. It was found because developers took the app apart by hand.
+
+CyberScan looks for that kind of hidden file in every app you have, checks what your AI coding agents are allowed to do, and turns off the tracking it finds, with your yes, in one press. It checks again every day for apps that changed.
+
+Everything runs on your Mac. CyberScan never uploads your files or results. The packages check sends package names and versions to OSV.dev when you ask for it, and the home check looks up tracker addresses.
+
+## How it works
+
+1. **Scan.** Press **Scan**. CyberScan opens every app, your AI agents' settings, your startup items, and your Mac's own protections.
+2. **Read.** Each finding says what it is, why it matters and what to do, in plain words. Most important first.
+3. **Shield.** Press **Turn on Shield**. macOS asks for your password once. CyberScan turns off optional data sharing in your AI tools, blocks the trackers it found inside your apps, and turns on the Mac firewall.
+4. **Undo anything.** Every change is in History, and each part of Shield can be allowed again on its own.
+5. **Stay checked.** Turn on **Daily at 9** or **All day**. It tells you when an update adds something new.
 
 ![How CyberScan works](assets/how-it-works.gif)
 
-## Use it
+## Screens
 
-**One click:** open the app and press **Sweep**. **Check Claude** and **Check AI agents** are quicker checks. Every finding says what it is, what to do, and has buttons: quit an app, move it to the Trash, turn off a startup item, fix an agent setting, or ignore it. Each change asks first, and History can undo most of them.
+| | |
+|---|---|
+| <img src="assets/screens/shield.webp" alt="Shield before"><br>**Shield.** Which apps can still track you, and one button to stop it. | <img src="assets/screens/shield-on.webp" alt="Shield on"><br>**Shield is on.** What changed, and which open apps need a restart. |
+| <img src="assets/screens/apps.webp" alt="Apps"><br>**Apps.** Hidden and encrypted files, tracking code, and changes after updates. | <img src="assets/screens/agents.webp" alt="AI agents"><br>**AI agents.** What Claude Code, Codex and others may do, and a guard that asks you first. |
+| <img src="assets/screens/startup.webp" alt="Startup items"><br>**Startup items.** What runs without you. Turn it off, and undo. | <img src="assets/screens/mac-security.webp" alt="Mac security"><br>**Mac security.** Firewall, disk encryption and tracker blocking. |
+| <img src="assets/screens/home-network.webp" alt="Home network"><br>**Home network.** TVs and speakers that report on you. | <img src="assets/screens/menu-bar.webp" alt="Menu bar" width="300"><br>**Menu bar.** What needs attention, which agents are running, and your Mac's load. |
+
+App names in these screens are examples.
+
+## Install
+
+1. Download **CyberScan.zip** from [Releases](../../releases/latest) and open it.
+2. Drag **CyberScan** to Applications and open it. It is signed and notarized, so macOS opens it without warnings.
+3. Press **Scan**.
+
+To remove it: undo anything in History you want back, then move CyberScan to the Trash and delete the `~/.cloakwatch` folder.
+
+## Use it from the command line, or let your AI agent run it
+
+Needs macOS and Python 3.9 or newer (part of Apple's free command line tools). Clone this repo, then:
 
 ```
 ./run agent      # for your AI agent: what is running, what is fishy, what can be removed
@@ -33,7 +71,6 @@ Free and open source. The checks run on your Mac and CyberScan never uploads you
 ./run undo       # reverse what protect did
 ```
 
-Needs macOS and Python 3.9 or newer (part of Apple's free command line tools).
 
 **Using an AI agent?** Tell it: *"Read SKILL.md in this repo, run the scan, and explain what it finds. Then run the daily check every day at 9am."*
 

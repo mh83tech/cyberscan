@@ -54,6 +54,14 @@ App names in these screens are examples.
 
 To remove it: undo anything in History you want back, then move CyberScan to the Trash and delete the `~/.cloakwatch` folder.
 
+## Windows 11
+
+A Windows port lives in [`windows/`](windows/README.md): the same checks and
+Shield, rebuilt on Windows equivalents (Authenticode, Defender, registry
+startup items, Windows Firewall, Task Scheduler). It is read-only by default,
+needs no admin rights to scan, and the release zip bundles its own Python so
+there is nothing to install. See [windows/README.md](windows/README.md).
+
 ## Use it from the command line, or let your AI agent run it
 
 Needs macOS and Python 3.9 or newer (part of Apple's free command line tools). Clone this repo, then:

@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+# Bundled interpreter and release zips are built, not committed.
+python/
+dist/
+*.zip
